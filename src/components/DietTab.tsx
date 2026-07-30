@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { logDietEntry } from '../services/appservice';
 import type { DietEntry } from '../types/database';
-import { Utensils, Sparkles, Plus, Flame, CheckCircle2, PieChart } from 'lucide-react';
+import { Utensils, Sparkles, Plus, Flame, PieChart } from 'lucide-react';
 
 type UnitType = 'g' | 'scoop' | 'count';
 

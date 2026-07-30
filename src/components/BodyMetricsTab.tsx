@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { logBodyMetrics } from '../services/appservice';
 import type { BodyMetric } from '../types/database';
-import { Scale, Ruler, TrendingDown, Plus, Calendar, CheckCircle2 } from 'lucide-react';
+import { Scale, TrendingDown, Plus, Calendar } from 'lucide-react';
 
 export const BodyMetricsTab: React.FC = () => {
   const [weightKg, setWeightKg] = useState<number | ''>('');

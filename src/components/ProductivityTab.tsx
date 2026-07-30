@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { logTaskTime, fetchUserTasks } from '../services/appService';
+import { logTaskTime, fetchUserTasks } from '../services/appservice';
 import type { Task, TaskEntry } from '../types/database';
 import { Play, Pause, Square, Plus, Clock, CheckCircle2 } from 'lucide-react';
 
@@ -14,7 +14,7 @@ export const ProductivityTab: React.FC = () => {
   // Stopwatch State
   const [seconds, setSeconds] = useState(0);
   const [isActive, setIsActive] = useState(false);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Manual Log State
   const [manualMinutes, setManualMinutes] = useState('');
