@@ -20,10 +20,10 @@ interface HabitItem {
 }
 
 const DAILY_QUOTES = [
-  { quote: "Discipline is choosing between what you want now and what you want most.", author: "Abraham Lincoln" },
-  { quote: "We are what we repeatedly do. Excellence, then, is not an act, but a habit.", author: "Aristotle" },
-  { quote: "You do not rise to the level of your goals. You fall to the level of your systems.", author: "James Clear" },
-  { quote: "Small disciplines repeated with consistency every day lead to great achievements.", author: "John C. Maxwell" },
+  { quote: "Discipline is choosing between what you want now and what you want most.", author: "Abraham Lincoln", philosophy: "Stoic Prioritization" },
+  { quote: "We are what we repeatedly do. Excellence, then, is not an act, but a habit.", author: "Aristotle", philosophy: "Identity Formation" },
+  { quote: "You do not rise to the level of your goals. You fall to the level of your systems.", author: "James Clear", philosophy: "Atomic Systems" },
+  { quote: "Small disciplines repeated with consistency every day lead to great achievements.", author: "John C. Maxwell", philosophy: "Compounding Growth" },
 ];
 
 const EMOJI_PALETTE = [
@@ -31,6 +31,25 @@ const EMOJI_PALETTE = [
   '💪', '😴', '🎯', '🔥', '📈', '🎨', '🚴', '🍏', '🎧', '🌅'
 ];
 
+// Helper: Format ISO string or Date object to local DD/MM/YYYY
+const formatLocalDate = (isoString?: string): string => {
+  if (!isoString) return '';
+  const d = new Date(isoString);
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
+// Helper: Calculate End Date cleanly in local format
+const getEndDateFormatted = (isoString?: string, durationDays: number = 30): string => {
+  if (!isoString) return '';
+  const startMs = new Date(isoString).getTime();
+  const endMs = startMs + durationDays * 24 * 60 * 60 * 1000;
+  return formatLocalDate(new Date(endMs).toISOString());
+};
+
+// Helper: Format 24-hour time string to 12-hour AM/PM format
 const formatTo12Hour = (time24?: string): string => {
   if (!time24) return '';
   const [hStr, mStr] = time24.split(':');
@@ -49,22 +68,24 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
   // Challenge State
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [customDays, setCustomDays] = useState<number>(30);
-  const [startDate, setStartDate] = useState<string>(
+  const [startDateStr, setStartDateStr] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
+  
+  // Timer Display State
+  const [timerPhase, setTimerPhase] = useState<'upcoming' | 'active' | 'completed'>('active');
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
 
   // Sleep & Screen Log State
   const [sleepHours, setSleepHours] = useState<string>('');
   const [screenTimeHours, setScreenTimeHours] = useState<string>('');
-  const [logSaved, setLogSaved] = useState(false);
-  const [logError, setLogError] = useState<string | null>(null);
+  const [isLogSaved, setIsLogSaved] = useState<boolean>(false);
+  const [isEditingLog, setIsEditingLog] = useState<boolean>(false);
 
   // Habits State
   const [habits, setHabits] = useState<HabitItem[]>([]);
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingHabit, setEditingHabit] = useState<HabitItem | null>(null);
-  const [habitFormError, setHabitFormError] = useState<string | null>(null);
 
   // Form Fields
   const [habitEmoji, setHabitEmoji] = useState('⚡');
@@ -94,33 +115,44 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     fetchHabitsForDate(selectedDate);
   }, [selectedDate, userId]);
 
-  // FIX #1: Working Precision Countdown Timer
+  // Two-Phase Precision Countdown Timer
   useEffect(() => {
     if (!challenge || !challenge.start_date) return;
 
-    const calculateTimeLeft = () => {
+    const updateTimer = () => {
       const startMs = new Date(challenge.start_date).getTime();
       const endMs = startMs + challenge.duration_days * 24 * 60 * 60 * 1000;
       const nowMs = Date.now();
-      const diff = endMs - nowMs;
 
-      if (diff <= 0) {
-        setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0 });
+      if (nowMs < startMs) {
+        setTimerPhase('upcoming');
+        const diff = startMs - nowMs;
+        setTimeLeft(calculateDiffParts(diff));
+      } else if (nowMs >= startMs && nowMs < endMs) {
+        setTimerPhase('active');
+        const diff = endMs - nowMs;
+        setTimeLeft(calculateDiffParts(diff));
       } else {
-        const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-        const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-        const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-        setTimeLeft({ days, hours, minutes, seconds });
+        setTimerPhase('completed');
+        setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0 });
       }
     };
 
-    calculateTimeLeft();
-    const interval = setInterval(calculateTimeLeft, 1000);
+    updateTimer();
+    const interval = setInterval(updateTimer, 1000);
     return () => clearInterval(interval);
   }, [challenge]);
 
-  // Stopwatch timer interval
+  const calculateDiffParts = (diffMs: number) => {
+    if (diffMs <= 0) return { days: 0, hours: 0, minutes: 0, seconds: 0 };
+    const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+    const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((diffMs % (1000 * 60)) / 1000);
+    return { days, hours, minutes, seconds };
+  };
+
+  // Stopwatch interval for habits
   useEffect(() => {
     let interval: any = null;
     if (isTimerRunning) {
@@ -142,8 +174,9 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     if (data) setChallenge(data);
   };
 
-  // FIX #2: Fetch Daily Sleep & Screen Log
+  // Fetch Sleep & Screen Time Log
   const fetchDailyLogForDate = async (dateStr: string) => {
+    setIsEditingLog(false);
     const { data } = await supabase
       .from('daily_logs')
       .select('*')
@@ -151,12 +184,14 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
       .eq('log_date', dateStr)
       .maybeSingle();
 
-    if (data) {
-      setSleepHours(data.sleep_hours !== null ? String(data.sleep_hours) : '');
-      setScreenTimeHours(data.screen_time_hours !== null ? String(data.screen_time_hours) : '');
+    if (data && (data.sleep_hours > 0 || data.screen_time_hours > 0)) {
+      setSleepHours(String(data.sleep_hours));
+      setScreenTimeHours(String(data.screen_time_hours));
+      setIsLogSaved(true);
     } else {
       setSleepHours('');
       setScreenTimeHours('');
+      setIsLogSaved(false);
     }
   };
 
@@ -190,21 +225,23 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     setHabits(mergedHabits);
   };
 
-  // FIX #1: Start Countdown Function
+  // Timezone-Safe Start Countdown Handler
   const startNewChallenge = async () => {
-    if (!customDays || customDays <= 0 || !startDate) return;
+    if (!customDays || customDays <= 0 || !startDateStr) return;
 
     await supabase
       .from('challenges')
       .update({ is_active: false })
       .eq('user_id', userId);
 
-    const startIso = new Date(`${startDate}T00:00:00`).toISOString();
+    // Parse YYYY-MM-DD input cleanly into Local Midnight
+    const [year, month, day] = startDateStr.split('-').map(Number);
+    const localStartDate = new Date(year, month - 1, day, 0, 0, 0, 0);
 
     const newChallenge = {
       user_id: userId,
       duration_days: Number(customDays),
-      start_date: startIso,
+      start_date: localStartDate.toISOString(),
       is_active: true,
     };
 
@@ -215,15 +252,14 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
       .single();
 
     if (error) {
-      alert(`Failed to start countdown: ${error.message}`);
+      alert(`Error starting countdown: ${error.message}`);
     } else if (data) {
       setChallenge(data);
     }
   };
 
-  // FIX #2: Save Sleep & Screen Time Log
+  // Save Sleep & Screen Time Log
   const saveDailyLog = async () => {
-    setLogError(null);
     const payload = {
       user_id: userId,
       log_date: selectedDate,
@@ -235,23 +271,16 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
       .from('daily_logs')
       .upsert(payload, { onConflict: 'user_id,log_date' });
 
-    if (error) {
-      setLogError(error.message);
-    } else {
-      setLogSaved(true);
-      setTimeout(() => setLogSaved(false), 3000);
+    if (!error) {
+      setIsLogSaved(true);
+      setIsEditingLog(false);
     }
   };
 
-  // FIX #3 & #4: Save Habit with Emoji & Attributes
+  // Habit Save
   const handleSaveHabit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setHabitFormError(null);
-
-    if (!habitTitle.trim()) {
-      setHabitFormError('Please enter a habit title');
-      return;
-    }
+    if (!habitTitle.trim()) return;
 
     const payload = {
       user_id: userId,
@@ -263,26 +292,14 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
       logged_duration_mins: manualFocusedMins ? parseInt(manualFocusedMins, 10) : 0,
     };
 
-    let resultError;
     if (editingHabit?.id) {
-      const { error } = await supabase
-        .from('habits')
-        .update(payload)
-        .eq('id', editingHabit.id);
-      resultError = error;
+      await supabase.from('habits').update(payload).eq('id', editingHabit.id);
     } else {
-      const { error } = await supabase
-        .from('habits')
-        .insert(payload);
-      resultError = error;
+      await supabase.from('habits').insert(payload);
     }
 
-    if (resultError) {
-      setHabitFormError(resultError.message);
-    } else {
-      resetHabitForm();
-      fetchHabitsForDate(selectedDate);
-    }
+    resetHabitForm();
+    fetchHabitsForDate(selectedDate);
   };
 
   const resetHabitForm = () => {
@@ -295,7 +312,6 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     setEditingHabit(null);
     setShowAddModal(false);
     setShowEmojiPicker(false);
-    setHabitFormError(null);
   };
 
   const openEditModal = (habit: HabitItem) => {
@@ -356,6 +372,11 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
+  // Productivity Hours Calculation (Target: 15 Waking Hours)
+  const totalFocusedMinsLogged = habits.reduce((acc, h) => acc + (h.logged_duration_mins || 0), 0);
+  const totalFocusedHoursLogged = (totalFocusedMinsLogged / 60).toFixed(1);
+  const efficiencyPct = Math.min(Math.round((parseFloat(totalFocusedHoursLogged) / 15) * 100), 100);
+
   const timeFocusedHabits = habits.filter((h) => h.habit_type === 'time_focused');
   const markCompletedHabits = habits.filter((h) => h.habit_type === 'checkbox');
 
@@ -371,7 +392,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <label className="text-xs font-bold text-slate-600">Change Date:</label>
+          <label className="text-xs font-bold text-slate-600">Select Record Date:</label>
           <input
             type="date"
             value={selectedDate}
@@ -381,26 +402,37 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
         </div>
       </div>
 
-      {/* 1. DISCIPLINE PROTOCOL COUNTDOWN BANNER (FIX #1) */}
+      {/* 1. DISCIPLINE PROTOCOL COUNTDOWN BANNER */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
         {challenge ? (
           <div className="space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                  {challenge.duration_days}-Day Protocol Active
+                <span className={`text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                  timerPhase === 'upcoming' 
+                    ? 'bg-amber-50 text-amber-800 border-amber-200' 
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}>
+                  {timerPhase === 'upcoming' ? '⌛ Protocol Pending Start' : `⚡ ${challenge.duration_days}-Day Protocol Active`}
                 </span>
-                <h2 className="text-2xl font-black text-slate-900 mt-2">Discipline Countdown</h2>
-                <p className="text-xs text-slate-500">Started on: {new Date(challenge.start_date).toLocaleDateString()}</p>
+                <h2 className="text-2xl font-black text-slate-900 mt-2">
+                  {timerPhase === 'upcoming' ? 'Challenge Starts In' : 'Discipline Countdown'}
+                </h2>
+                <div className="flex items-center gap-4 mt-1 text-xs text-slate-500 font-medium">
+                  <span>Start Date: <strong className="text-slate-800">{formatLocalDate(challenge.start_date)}</strong></span>
+                  <span>•</span>
+                  <span>End Date: <strong className="text-slate-800">{getEndDateFormatted(challenge.start_date, challenge.duration_days)}</strong></span>
+                </div>
               </div>
               <button
                 onClick={() => setChallenge(null)}
                 className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-200 cursor-pointer transition-all"
               >
-                Reset Timer
+                Reset Protocol
               </button>
             </div>
 
+            {/* Precision Timer Box */}
             <div className="grid grid-cols-4 gap-3 text-center">
               {[
                 { label: 'Days', val: timeLeft.days },
@@ -420,10 +452,11 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
             </div>
           </div>
         ) : (
+          /* Start New Discipline Sprint Form */
           <div className="space-y-4">
             <div>
               <h2 className="text-xl font-extrabold text-slate-900">Start a Custom Discipline Sprint</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Select start date and total days to launch countdown.</p>
+              <p className="text-xs text-slate-500 mt-0.5">Select your start date and duration to launch your precision countdown.</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -433,8 +466,8 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
                 </label>
                 <input
                   type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
+                  value={startDateStr}
+                  onChange={(e) => setStartDateStr(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
                 />
               </div>
@@ -467,63 +500,123 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
         )}
       </div>
 
-      {/* 2. SLEEP DURATION & SCREEN TIME LOG (FIX #2) */}
+      {/* 2. SLEEP DURATION & SCREEN TIME LOG (SINGLE ENTRY & EDIT FLOW) */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-xl font-black text-slate-900">Sleep & Screen Time Log</h2>
             <p className="text-xs text-slate-500 mt-0.5">Recording entries for: <strong className="text-slate-800">{selectedDate}</strong></p>
           </div>
+
+          {isLogSaved && !isEditingLog && (
+            <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 flex items-center gap-1">
+              ✓ Logged for {selectedDate}
+            </span>
+          )}
         </div>
 
-        {logError && (
-          <div className="p-3 text-xs font-bold rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
-            {logError}
+        {/* Readonly View / Form View */}
+        {isLogSaved && !isEditingLog ? (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+            <div className="grid grid-cols-2 gap-8">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
+                <span className="text-lg font-black text-slate-900">{sleepHours || '0'} hrs</span>
+              </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
+                <span className="text-lg font-black text-slate-900">{screenTimeHours || '0'} hrs</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsEditingLog(true)}
+              className="px-3.5 py-1.5 bg-white border border-slate-300 hover:border-slate-400 text-slate-800 text-xs font-bold rounded-xl cursor-pointer transition-all"
+            >
+              Edit Log
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Sleep Duration (Hours)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="e.g. 7.5"
+                  value={sleepHours}
+                  onChange={(e) => setSleepHours(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Screen Time (Hours)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="e.g. 4.0"
+                  value={screenTimeHours}
+                  onChange={(e) => setScreenTimeHours(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              {isEditingLog && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingLog(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={saveDailyLog}
+                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+              >
+                {isEditingLog ? 'Update Log' : `Save Log for ${selectedDate}`}
+              </button>
+            </div>
           </div>
         )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-              Sleep Duration (Hours)
-            </label>
-            <input
-              type="number"
-              step="0.5"
-              placeholder="e.g. 7.5"
-              value={sleepHours}
-              onChange={(e) => setSleepHours(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-              Screen Time (Hours)
-            </label>
-            <input
-              type="number"
-              step="0.5"
-              placeholder="e.g. 4.0"
-              value={screenTimeHours}
-              onChange={(e) => setScreenTimeHours(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-            />
-          </div>
-        </div>
-
-        <div className="flex justify-end pt-2">
-          <button
-            type="button"
-            onClick={saveDailyLog}
-            className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
-          >
-            {logSaved ? 'Saved! ✓' : `Save Log for ${selectedDate}`}
-          </button>
-        </div>
       </div>
 
-      {/* 3. DAILY NON-NEGOTIABLES */}
+      {/* 3. 15-HOUR DAILY PRODUCTIVITY EFFICIENCY TRACKER */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="text-lg font-black text-slate-900">15-Hour Productivity Engine</h2>
+            <p className="text-xs text-slate-500 mt-0.5">Tracking daily focused hours against peak 15-hour waking target.</p>
+          </div>
+          <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+            {totalFocusedHoursLogged} / 15.0 hrs ({efficiencyPct}%)
+          </span>
+        </div>
+
+        {/* Visual Progress Bar */}
+        <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
+          <div
+            className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
+            style={{ width: `${efficiencyPct}%` }}
+          />
+        </div>
+
+        <p className="text-[11px] font-medium text-slate-500 italic">
+          💡 Stoic Note: Out of 24 hours, 7–8 hours power physical recovery. The remaining 15 hours define your destiny.
+        </p>
+      </div>
+
+      {/* 4. DAILY NON-NEGOTIABLES */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
         
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -546,7 +639,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
         {/* Daily Motivation Quote */}
         <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 text-emerald-900">
           <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block mb-1">
-            ⚡ Daily Mindset Shift
+            ⚡ Daily Mindset Shift — {todaysQuote.philosophy}
           </span>
           <p className="text-sm font-semibold italic">"{todaysQuote.quote}"</p>
           <p className="text-xs font-bold text-emerald-700 mt-1 text-right">— {todaysQuote.author}</p>
@@ -729,7 +822,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
 
       </div>
 
-      {/* ADD / EDIT MODAL WITH EMOJI SELECTION (FIX #3 & #4) */}
+      {/* ADD / EDIT HABIT MODAL */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
@@ -737,15 +830,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
               {editingHabit ? 'Edit Non-Negotiable' : 'Add Non-Negotiable'}
             </h3>
 
-            {habitFormError && (
-              <div className="p-3 text-xs font-bold rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
-                {habitFormError}
-              </div>
-            )}
-
             <form onSubmit={handleSaveHabit} className="space-y-3">
-              
-              {/* Emoji Picker & Habit Title */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Habit Title & Emoji *
@@ -770,7 +855,6 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
                   />
                 </div>
 
-                {/* WhatsApp Style Emoji Selection Palette */}
                 {showEmojiPicker && (
                   <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-5 gap-2 max-h-36 overflow-y-auto">
                     {EMOJI_PALETTE.map((emoji) => (
@@ -792,7 +876,6 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
                 )}
               </div>
 
-              {/* Completion Mode */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Completion Mode *
