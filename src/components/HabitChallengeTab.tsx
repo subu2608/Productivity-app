@@ -1,13 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 
-interface Challenge {
-  id?: string;
-  duration_days: number;
-  start_date: string;
-  is_active: boolean;
-}
-
 interface HabitItem {
   id?: string;
   title: string;
@@ -31,25 +24,6 @@ const EMOJI_PALETTE = [
   '💪', '😴', '🎯', '🔥', '📈', '🎨', '🚴', '🍏', '🎧', '🌅'
 ];
 
-// Helper: Format ISO string or Date object to local DD/MM/YYYY
-const formatLocalDate = (isoString?: string): string => {
-  if (!isoString) return '';
-  const d = new Date(isoString);
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const year = d.getFullYear();
-  return `${day}/${month}/${year}`;
-};
-
-// Helper: Calculate End Date cleanly in local format
-const getEndDateFormatted = (isoString?: string, durationDays: number = 30): string => {
-  if (!isoString) return '';
-  const startMs = new Date(isoString).getTime();
-  const endMs = startMs + durationDays * 24 * 60 * 60 * 1000;
-  return formatLocalDate(new Date(endMs).toISOString());
-};
-
-// Helper: Format 24-hour time string to 12-hour AM/PM format
 const formatTo12Hour = (time24?: string): string => {
   if (!time24) return '';
   const [hStr, mStr] = time24.split(':');
@@ -60,21 +34,10 @@ const formatTo12Hour = (time24?: string): string => {
   return `${String(h).padStart(2, '0')}:${mStr} ${ampm}`;
 };
 
-export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
+export function HabitChallengeTab({ userId, displayName }: { userId: string; displayName?: string }) {
   const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
-
-  // Challenge State
-  const [challenge, setChallenge] = useState<Challenge | null>(null);
-  const [customDays, setCustomDays] = useState<number>(30);
-  const [startDateStr, setStartDateStr] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
-  
-  // Timer Display State
-  const [timerPhase, setTimerPhase] = useState<'upcoming' | 'active' | 'completed'>('active');
-  const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
 
   // Sleep & Screen Log State
   const [sleepHours, setSleepHours] = useState<string>('');
@@ -96,7 +59,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
   const [targetDurationMins, setTargetDurationMins] = useState<string>('');
   const [manualFocusedMins, setManualFocusedMins] = useState<string>('');
 
-  // Active Timer State
+  // Active Stopwatch State
   const [activeTimerHabitId, setActiveTimerHabitId] = useState<string | null>(null);
   const [timerSeconds, setTimerSeconds] = useState<number>(0);
   const [isTimerRunning, setIsTimerRunning] = useState<boolean>(false);
@@ -107,52 +70,10 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
   const todaysQuote = DAILY_QUOTES[dayOfYear % DAILY_QUOTES.length];
 
   useEffect(() => {
-    fetchChallengeData();
-  }, [userId]);
-
-  useEffect(() => {
     fetchDailyLogForDate(selectedDate);
     fetchHabitsForDate(selectedDate);
   }, [selectedDate, userId]);
 
-  // Two-Phase Precision Countdown Timer
-  useEffect(() => {
-    if (!challenge || !challenge.start_date) return;
-
-    const updateTimer = () => {
-      const startMs = new Date(challenge.start_date).getTime();
-      const endMs = startMs + challenge.duration_days * 24 * 60 * 60 * 1000;
-      const nowMs = Date.now();
-
-      if (nowMs < startMs) {
-        setTimerPhase('upcoming');
-        const diff = startMs - nowMs;
-        setTimeLeft(calculateDiffParts(diff));
-      } else if (nowMs >= startMs && nowMs < endMs) {
-        setTimerPhase('active');
-        const diff = endMs - nowMs;
-        setTimeLeft(calculateDiffParts(diff));
-      } else {
-        setTimerPhase('completed');
-        setTimeLeft({ days: 0, hours: 0, minutes: 0, seconds: 0 });
-      }
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
-    return () => clearInterval(interval);
-  }, [challenge]);
-
-  const calculateDiffParts = (diffMs: number) => {
-    if (diffMs <= 0) return { days: 0, hours: 0, minutes: 0, seconds: 0 };
-    const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((diffMs % (1000 * 60)) / 1000);
-    return { days, hours, minutes, seconds };
-  };
-
-  // Stopwatch interval for habits
   useEffect(() => {
     let interval: any = null;
     if (isTimerRunning) {
@@ -163,18 +84,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     return () => clearInterval(interval);
   }, [isTimerRunning]);
 
-  const fetchChallengeData = async () => {
-    const { data } = await supabase
-      .from('challenges')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (data) setChallenge(data);
-  };
-
-  // Fetch Sleep & Screen Time Log
+  // Fetch Sleep & Screen Time Log for selected date
   const fetchDailyLogForDate = async (dateStr: string) => {
     setIsEditingLog(false);
     const { data } = await supabase
@@ -195,7 +105,9 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     }
   };
 
+  // ISSUE 1 FIX: Fetch habit logs strictly isolated to `dateStr`
   const fetchHabitsForDate = async (dateStr: string) => {
+    // 1. Get base habit definitions
     const { data: baseHabits } = await supabase
       .from('habits')
       .select('*')
@@ -203,6 +115,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
 
     if (!baseHabits) return;
 
+    // 2. Get log entries specifically for `dateStr`
     const { data: logData } = await supabase
       .from('habit_logs')
       .select('*')
@@ -211,54 +124,25 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
 
     const logMap = new Map((logData || []).map((l) => [l.habit_id, l]));
 
+    // 3. Map habits. If no log exists for dateStr, default logged_duration_mins strictly to 0
     const mergedHabits: HabitItem[] = baseHabits.map((h) => {
       const log = logMap.get(h.id);
       return {
-        ...h,
+        id: h.id,
+        title: h.title,
         emoji: h.emoji || '⚡',
+        habit_type: h.habit_type || 'checkbox',
         time_to_focus: h.time_to_focus || '',
-        is_completed_today: log ? log.is_completed : false,
-        logged_duration_mins: log ? log.logged_duration_mins : (h.logged_duration_mins || 0),
+        target_duration_mins: h.target_duration_mins || 0,
+        // STRICT FIX: Only read logged_duration_mins from dateStr's log! Default to 0 if none.
+        logged_duration_mins: log ? (log.logged_duration_mins || 0) : 0,
+        is_completed_today: log ? (log.is_completed || false) : false,
       };
     });
 
     setHabits(mergedHabits);
   };
 
-  // Timezone-Safe Start Countdown Handler
-  const startNewChallenge = async () => {
-    if (!customDays || customDays <= 0 || !startDateStr) return;
-
-    await supabase
-      .from('challenges')
-      .update({ is_active: false })
-      .eq('user_id', userId);
-
-    // Parse YYYY-MM-DD input cleanly into Local Midnight
-    const [year, month, day] = startDateStr.split('-').map(Number);
-    const localStartDate = new Date(year, month - 1, day, 0, 0, 0, 0);
-
-    const newChallenge = {
-      user_id: userId,
-      duration_days: Number(customDays),
-      start_date: localStartDate.toISOString(),
-      is_active: true,
-    };
-
-    const { data, error } = await supabase
-      .from('challenges')
-      .insert(newChallenge)
-      .select()
-      .single();
-
-    if (error) {
-      alert(`Error starting countdown: ${error.message}`);
-    } else if (data) {
-      setChallenge(data);
-    }
-  };
-
-  // Save Sleep & Screen Time Log
   const saveDailyLog = async () => {
     const payload = {
       user_id: userId,
@@ -277,25 +161,44 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     }
   };
 
-  // Habit Save
   const handleSaveHabit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!habitTitle.trim()) return;
 
-    const payload = {
+    // Save definition ONLY to habits table (no logged_duration_mins saved here!)
+    const habitPayload = {
       user_id: userId,
       title: habitTitle.trim(),
       emoji: habitEmoji || '⚡',
       habit_type: habitType,
       time_to_focus: timeToFocus || null,
       target_duration_mins: targetDurationMins ? parseInt(targetDurationMins, 10) : 0,
-      logged_duration_mins: manualFocusedMins ? parseInt(manualFocusedMins, 10) : 0,
     };
 
     if (editingHabit?.id) {
-      await supabase.from('habits').update(payload).eq('id', editingHabit.id);
+      await supabase.from('habits').update(habitPayload).eq('id', editingHabit.id);
+
+      // If manual minutes were entered, update log ONLY for selectedDate
+      if (manualFocusedMins !== '') {
+        await supabase.from('habit_logs').upsert({
+          user_id: userId,
+          habit_id: editingHabit.id,
+          log_date: selectedDate,
+          logged_duration_mins: parseInt(manualFocusedMins, 10) || 0,
+          is_completed: true,
+        }, { onConflict: 'user_id,habit_id,log_date' });
+      }
     } else {
-      await supabase.from('habits').insert(payload);
+      const { data } = await supabase.from('habits').insert(habitPayload).select().single();
+      if (data && manualFocusedMins !== '') {
+        await supabase.from('habit_logs').insert({
+          user_id: userId,
+          habit_id: data.id,
+          log_date: selectedDate,
+          logged_duration_mins: parseInt(manualFocusedMins, 10) || 0,
+          is_completed: true,
+        });
+      }
     }
 
     resetHabitForm();
@@ -321,7 +224,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     setHabitType(habit.habit_type || 'checkbox');
     setTimeToFocus(habit.time_to_focus || '');
     setTargetDurationMins(habit.target_duration_mins ? String(habit.target_duration_mins) : '');
-    setManualFocusedMins(habit.logged_duration_mins ? String(habit.logged_duration_mins) : '');
+    setManualFocusedMins(habit.logged_duration_mins !== undefined ? String(habit.logged_duration_mins) : '0');
     setShowAddModal(true);
   };
 
@@ -339,6 +242,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
       habit_id: habit.id,
       log_date: selectedDate,
       is_completed: updatedStatus,
+      logged_duration_mins: habit.logged_duration_mins || 0,
     };
 
     await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
@@ -372,10 +276,31 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
     return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
-  // Productivity Hours Calculation (Target: 15 Waking Hours)
+  // ISSUE 2 FIX: 16-Hour Productivity Engine & Focus Ranking Logic
   const totalFocusedMinsLogged = habits.reduce((acc, h) => acc + (h.logged_duration_mins || 0), 0);
-  const totalFocusedHoursLogged = (totalFocusedMinsLogged / 60).toFixed(1);
-  const efficiencyPct = Math.min(Math.round((parseFloat(totalFocusedHoursLogged) / 15) * 100), 100);
+  const totalFocusedHoursLogged = parseFloat((totalFocusedMinsLogged / 60).toFixed(1));
+  const efficiencyPct = Math.min(Math.round((totalFocusedHoursLogged / 16) * 100), 100);
+
+  // Exact Ranking Tier Assignment
+  let focusRank = {
+    label: 'Low Focus',
+    style: 'bg-amber-100 text-amber-800 border-amber-300',
+    note: '⚠️ Low Focus - Daily productivity is under 6 hours. Increase focus time!',
+  };
+
+  if (totalFocusedHoursLogged >= 12) {
+    focusRank = {
+      label: 'High Focus',
+      style: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      note: '🔥 You focused on High note today!',
+    };
+  } else if (totalFocusedHoursLogged >= 6) {
+    focusRank = {
+      label: 'Medium Focus',
+      style: 'bg-blue-100 text-blue-800 border-blue-300',
+      note: '⚡ Medium Focus - Solid momentum (6-12 hours). Keep going!',
+    };
+  }
 
   const timeFocusedHabits = habits.filter((h) => h.habit_type === 'time_focused');
   const markCompletedHabits = habits.filter((h) => h.habit_type === 'checkbox');
@@ -383,6 +308,22 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
   return (
     <div className="space-y-6">
       
+      {/* WELCOME NOTE & POSITIVE AFFIRMATION */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <h2 className="text-2xl font-black text-slate-900">
+          Welcome back, <span className="text-emerald-700">{displayName || 'Champion'}</span>! 👋
+        </h2>
+        
+        <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-emerald-900">
+          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block mb-0.5">
+            ✨ Positive Affirmation of the Day
+          </span>
+          <p className="text-xs font-semibold italic">
+            "I am disciplined, resilient, and focused. Every action I execute today moves me closer to total mastery."
+          </p>
+        </div>
+      </div>
+
       {/* GLOBAL DATE SELECTOR */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -392,7 +333,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <label className="text-xs font-bold text-slate-600">Select Record Date:</label>
+          <label className="text-xs font-bold text-slate-600">Select Date:</label>
           <input
             type="date"
             value={selectedDate}
@@ -402,105 +343,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
         </div>
       </div>
 
-      {/* 1. DISCIPLINE PROTOCOL COUNTDOWN BANNER */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
-        {challenge ? (
-          <div className="space-y-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <div>
-                <span className={`text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
-                  timerPhase === 'upcoming' 
-                    ? 'bg-amber-50 text-amber-800 border-amber-200' 
-                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                }`}>
-                  {timerPhase === 'upcoming' ? '⌛ Protocol Pending Start' : `⚡ ${challenge.duration_days}-Day Protocol Active`}
-                </span>
-                <h2 className="text-2xl font-black text-slate-900 mt-2">
-                  {timerPhase === 'upcoming' ? 'Challenge Starts In' : 'Discipline Countdown'}
-                </h2>
-                <div className="flex items-center gap-4 mt-1 text-xs text-slate-500 font-medium">
-                  <span>Start Date: <strong className="text-slate-800">{formatLocalDate(challenge.start_date)}</strong></span>
-                  <span>•</span>
-                  <span>End Date: <strong className="text-slate-800">{getEndDateFormatted(challenge.start_date, challenge.duration_days)}</strong></span>
-                </div>
-              </div>
-              <button
-                onClick={() => setChallenge(null)}
-                className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-3 py-1.5 rounded-lg border border-rose-200 cursor-pointer transition-all"
-              >
-                Reset Protocol
-              </button>
-            </div>
-
-            {/* Precision Timer Box */}
-            <div className="grid grid-cols-4 gap-3 text-center">
-              {[
-                { label: 'Days', val: timeLeft.days },
-                { label: 'Hours', val: timeLeft.hours },
-                { label: 'Minutes', val: timeLeft.minutes },
-                { label: 'Seconds', val: timeLeft.seconds },
-              ].map((item) => (
-                <div key={item.label} className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-                  <span className="block text-2xl md:text-3xl font-black text-slate-900 font-mono">
-                    {String(item.val).padStart(2, '0')}
-                  </span>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {item.label}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          /* Start New Discipline Sprint Form */
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-xl font-extrabold text-slate-900">Start a Custom Discipline Sprint</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Select your start date and duration to launch your precision countdown.</p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Start Date
-                </label>
-                <input
-                  type="date"
-                  value={startDateStr}
-                  onChange={(e) => setStartDateStr(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Duration (Days)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={customDays}
-                  onChange={(e) => setCustomDays(Number(e.target.value))}
-                  placeholder="e.g. 30, 60, 90"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
-                />
-              </div>
-
-              <div className="flex items-end">
-                <button
-                  type="button"
-                  onClick={startNewChallenge}
-                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer"
-                >
-                  Start Countdown
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 2. SLEEP DURATION & SCREEN TIME LOG (SINGLE ENTRY & EDIT FLOW) */}
+      {/* SLEEP & SCREEN TIME LOG */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
@@ -515,7 +358,6 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
           )}
         </div>
 
-        {/* Readonly View / Form View */}
         {isLogSaved && !isEditingLog ? (
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
             <div className="grid grid-cols-2 gap-8">
@@ -591,19 +433,24 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
         )}
       </div>
 
-      {/* 3. 15-HOUR DAILY PRODUCTIVITY EFFICIENCY TRACKER */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+      {/* ISSUE 2 FIX: 16-HOUR PRODUCTIVITY ENGINE WITH RANKING TIERS */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-lg font-black text-slate-900">15-Hour Productivity Engine</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Tracking daily focused hours against peak 15-hour waking target.</p>
+            <h2 className="text-lg font-black text-slate-900">16-Hour Productivity Engine</h2>
+            <p className="text-xs text-slate-500 mt-0.5">Tracking daily focused hours against peak 16-hour target.</p>
           </div>
-          <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
-            {totalFocusedHoursLogged} / 15.0 hrs ({efficiencyPct}%)
-          </span>
+          <div className="flex items-center gap-2">
+            <span className={`text-xs font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border ${focusRank.style}`}>
+              {focusRank.label}
+            </span>
+            <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+              {totalFocusedHoursLogged} / 16.0 hrs ({efficiencyPct}%)
+            </span>
+          </div>
         </div>
 
-        {/* Visual Progress Bar */}
+        {/* 16-Hour Progress Bar */}
         <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
           <div
             className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
@@ -611,18 +458,19 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
           />
         </div>
 
-        <p className="text-[11px] font-medium text-slate-500 italic">
-          💡 Stoic Note: Out of 24 hours, 7–8 hours power physical recovery. The remaining 15 hours define your destiny.
+        {/* Dynamic Focus Ranking Message */}
+        <p className="text-xs font-bold text-slate-800 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+          {focusRank.note}
         </p>
       </div>
 
-      {/* 4. DAILY NON-NEGOTIABLES */}
+      {/* DAILY NON-NEGOTIABLES */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
         
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-xl font-black text-slate-900">Daily Non-Negotiables</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Tracking daily completion for {selectedDate}</p>
+            <p className="text-xs text-slate-500 mt-0.5">Tracking completion for {selectedDate}</p>
           </div>
           <button
             type="button"
@@ -636,13 +484,13 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
           </button>
         </div>
 
-        {/* Daily Motivation Quote */}
-        <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 text-emerald-900">
-          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block mb-1">
-            ⚡ Daily Mindset Shift — {todaysQuote.philosophy}
+        {/* Mindset Quote */}
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-900">
+          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
+            ⚡ Mindset Shift — {todaysQuote.philosophy}
           </span>
           <p className="text-sm font-semibold italic">"{todaysQuote.quote}"</p>
-          <p className="text-xs font-bold text-emerald-700 mt-1 text-right">— {todaysQuote.author}</p>
+          <p className="text-xs font-bold text-slate-600 mt-1 text-right">— {todaysQuote.author}</p>
         </div>
 
         {/* TIME FOCUSED HABITS */}
@@ -681,7 +529,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
                           </span>
                         )}
                         <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
-                          Focused: {habit.logged_duration_mins || 0} / {habit.target_duration_mins || 0} mins
+                          Focused Today: {habit.logged_duration_mins || 0} / {habit.target_duration_mins || 0} mins
                         </span>
                       </div>
                     </div>
@@ -935,7 +783,7 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
 
                   <div>
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                      Manual Focus Logged
+                      Manual Focus Logged Today
                     </label>
                     <input
                       type="number"
@@ -970,4 +818,6 @@ export const HabitChallengeTab: React.FC<{ userId: string }> = ({ userId }) => {
 
     </div>
   );
-};
+}
+
+export default HabitChallengeTab;

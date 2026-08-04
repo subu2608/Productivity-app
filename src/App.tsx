@@ -1,262 +1,265 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { supabase } from './lib/supabase';
-import { AuthScreen } from './components/auth/AuthScreen';
-import { OnboardingModal } from './components/onboarding/OnboardingModal';
+import { DashboardTab } from './components/DashboardTab';
 import { HabitChallengeTab } from './components/HabitChallengeTab';
+import { BodyChallengeTab } from './components/BodyChallengeTab';
+import { ProfileTab } from './components/ProfileTab';
 import type { Session } from '@supabase/supabase-js';
-import type { UserProfile } from './types';
 
-export const App: React.FC = () => {
+export function App() {
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [needsOnboarding, setNeedsOnboarding] = useState(false);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'habits' | 'body' | 'profile'>('dashboard');
 
-  // Active Challenge for Dashboard (FIX #7)
-  const [activeChallenge, setActiveChallenge] = useState<any>(null);
-  const [challengeHistory, setChallengeHistory] = useState<any[]>([]);
+  // User Profile Name State
+  const [displayName, setDisplayName] = useState<string>('');
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'habits' | 'body' | 'diet' | 'profile'>('dashboard');
+  // Auth Form State
+  const [isSignUp, setIsSignUp] = useState<boolean>(false);
+  const [email, setEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [authError, setAuthError] = useState<string>('');
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session) checkUserData(session.user.id);
-      else setLoading(false);
+      if (session?.user?.id) fetchUserProfile(session.user.id);
+      setLoading(false);
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
-      if (session) checkUserData(session.user.id);
-      else setLoading(false);
+      if (session?.user?.id) fetchUserProfile(session.user.id);
+      setLoading(false);
     });
 
     return () => subscription.unsubscribe();
   }, []);
 
-  const checkUserData = async (userId: string) => {
-    try {
-      const { data: profileData } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('user_id', userId)
-        .maybeSingle();
+  const fetchUserProfile = async (userId: string) => {
+    const { data } = await supabase
+      .from('profiles')
+      .select('display_name')
+      .eq('id', userId)
+      .maybeSingle();
 
-      if (!profileData || !profileData.onboarding_completed) {
-        setNeedsOnboarding(true);
-      } else {
-        setProfile(profileData);
-        setNeedsOnboarding(false);
-        fetchDashboardChallengeData(userId);
-      }
-    } catch (err) {
-      setNeedsOnboarding(true);
-    } finally {
-      setLoading(false);
+    if (data && data.display_name) {
+      setDisplayName(data.display_name);
     }
   };
 
-  // FIX #7: Fetch active and past discipline sprint records for Dashboard
-  const fetchDashboardChallengeData = async (userId: string) => {
-    const { data: activeData } = await supabase
-      .from('challenges')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('is_active', true)
-      .maybeSingle();
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthLoading(true);
 
-    if (activeData) setActiveChallenge(activeData);
+    if (isSignUp) {
+      const { error } = await supabase.auth.signUp({ email, password });
+      if (error) setAuthError(error.message);
+      else alert('Check your email for the confirmation link!');
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) setAuthError(error.message);
+    }
 
-    const { data: historyData } = await supabase
-      .from('challenge_history')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
+    setAuthLoading(false);
+  };
 
-    if (historyData) setChallengeHistory(historyData);
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-700 font-bold text-sm">
-        Loading Zeno...
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="flex items-center gap-3 bg-white px-5 py-3 rounded-2xl border border-slate-200 shadow-xs">
+          <div className="w-4 h-4 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-bold text-slate-700">Initializing Zeno...</span>
+        </div>
       </div>
     );
   }
 
   if (!session) {
-    return <AuthScreen />;
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-8 shadow-xl space-y-6">
+          <div className="text-center space-y-1">
+            <div className="inline-flex items-center justify-center w-12 h-12 bg-emerald-100 rounded-2xl text-2xl mb-2">
+              ⚡
+            </div>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight">ZENO</h1>
+            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              Habit & Body Tracker
+            </p>
+          </div>
+
+          {authError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-600">
+              {authError}
+            </div>
+          )}
+
+          <form onSubmit={handleAuth} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                placeholder="you@domain.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer disabled:opacity-50"
+            >
+              {authLoading ? 'Processing...' : isSignUp ? 'Create Zeno Account' : 'Sign In to Dashboard'}
+            </button>
+          </form>
+
+          <div className="text-center pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setIsSignUp(!isSignUp);
+                setAuthError('');
+              }}
+              className="text-xs font-bold text-slate-500 hover:text-emerald-700 transition-all cursor-pointer"
+            >
+              {isSignUp ? 'Already have an account? Sign In' : "Don't have an account? Sign Up"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
       
-      {needsOnboarding && (
-        <OnboardingModal
-          userId={session.user.id}
-          onComplete={() => checkUserData(session.user.id)}
-        />
-      )}
-
-      {/* Header */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-        <div className="max-w-5xl mx-auto px-4 md:px-6 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="text-2xl font-black tracking-tight text-emerald-600">ZENO</span>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase tracking-wider">
-              Discipline Engine
-            </span>
+      {/* HEADER BAR (Requirement 4: Displays Profile Name before Sign Out) */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
+        <div className="max-w-5xl mx-auto px-4 py-3.5 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 bg-emerald-600 rounded-xl flex items-center justify-center text-white text-lg font-black shadow-xs">
+              ⚡
+            </div>
+            <div>
+              <h1 className="text-lg font-black tracking-tight text-slate-900 leading-none">ZENO</h1>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mt-0.5">
+                Habit & Body Tracker
+              </span>
+            </div>
           </div>
 
-          <nav className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-bold text-slate-800 bg-slate-100 px-3 py-1 rounded-lg border border-slate-200">
+              👤 {displayName || session.user.email}
+            </span>
             <button
-              onClick={() => setActiveTab('dashboard')}
-              className={`text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer ${
-                activeTab === 'dashboard' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              Dashboard
-            </button>
-            <button
-              onClick={() => setActiveTab('habits')}
-              className={`text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer ${
-                activeTab === 'habits' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              Habit Challenge
-            </button>
-            <button
-              onClick={() => setActiveTab('body')}
-              className={`text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer ${
-                activeTab === 'body' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              Body Challenge
-            </button>
-            <button
-              onClick={() => setActiveTab('diet')}
-              className={`text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer ${
-                activeTab === 'diet' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              Diet Tracker
-            </button>
-            <button
-              onClick={() => setActiveTab('profile')}
-              className={`text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer ${
-                activeTab === 'profile' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              Profile
-            </button>
-            <button
-              onClick={() => supabase.auth.signOut()}
-              className="text-xs font-bold text-rose-600 hover:bg-rose-50 px-3 py-2 rounded-xl cursor-pointer ml-1"
+              type="button"
+              onClick={handleSignOut}
+              className="text-xs font-bold text-slate-600 hover:text-rose-600 hover:bg-rose-50 px-3 py-1.5 rounded-lg border border-slate-200 transition-all cursor-pointer"
             >
               Sign Out
             </button>
-          </nav>
+          </div>
         </div>
       </header>
 
-      {/* Main Body */}
-      <main className="max-w-5xl mx-auto p-4 md:p-8 space-y-6">
+      {/* MAIN CONTAINER */}
+      <main className="max-w-5xl mx-auto px-4 py-6">
         
-        {/* DASHBOARD TAB (FIX #7) */}
-        {activeTab === 'dashboard' && (
-          <div className="space-y-6">
-            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-              <h1 className="text-xl md:text-2xl font-extrabold text-slate-900">
-                Welcome back, {profile?.display_name || 'Vicky'}! 👋
-              </h1>
-              <p className="text-xs text-slate-500 mt-0.5">Overview of active discipline protocol and sprint achievements.</p>
-            </div>
+        {/* TAB NAVIGATION BAR */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 mb-6">
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            📊 Dashboard
+          </button>
 
-            {/* Active Protocol Status */}
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-              <h2 className="text-base font-black text-slate-900 border-b border-slate-100 pb-2">
-                Active Discipline Protocol Status
-              </h2>
-              {activeChallenge ? (
-                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex justify-between items-center">
-                  <div>
-                    <span className="text-xs font-black text-emerald-800 uppercase tracking-wider block">
-                      ⚡ In Progress
-                    </span>
-                    <p className="text-sm font-bold text-slate-900 mt-0.5">
-                      {activeChallenge.duration_days}-Day Sprint Protocol
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Started: {new Date(activeChallenge.start_date).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setActiveTab('habits')}
-                    className="px-3.5 py-2 bg-emerald-600 text-white font-bold text-xs rounded-xl hover:bg-emerald-700 cursor-pointer"
-                  >
-                    View Challenge Timer
-                  </button>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400 py-2">No active protocol running. Launch one in the Habit Challenge tab!</p>
-              )}
-            </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('habits')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'habits'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            ⚡ Discipline & Habits
+          </button>
 
-            {/* Completed / Historical Protocol Records */}
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-              <h2 className="text-base font-black text-slate-900 border-b border-slate-100 pb-2">
-                Completed Discipline Protocols
-              </h2>
-              {challengeHistory.length > 0 ? (
-                <div className="space-y-2">
-                  {challengeHistory.map((ch) => (
-                    <div key={ch.id} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex justify-between items-center">
-                      <div>
-                        <span className="text-xs font-bold text-slate-800 block">
-                          🏆 {ch.duration_days}-Day Sprint ({ch.status})
-                        </span>
-                        <span className="text-[10px] text-slate-500">
-                          {new Date(ch.start_date).toLocaleDateString()} — {new Date(ch.end_date).toLocaleDateString()}
-                        </span>
-                      </div>
-                      <span className="text-xs font-black text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200 capitalize">
-                        {ch.status}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400 py-2">No completed protocol history recorded yet.</p>
-              )}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('body')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'body'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            🏋️ Body Tracker
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'profile'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            👤 Profile & Onboarding
+          </button>
+        </div>
+
+        {/* ACTIVE TAB CONTENT */}
+        {activeTab === 'dashboard' && <DashboardTab userId={session.user.id} />}
+        {activeTab === 'habits' && (
+          <HabitChallengeTab userId={session.user.id} displayName={displayName} />
         )}
-
-        {/* HABIT CHALLENGE TAB */}
-        {activeTab === 'habits' && <HabitChallengeTab userId={session.user.id} />}
-
-        {/* PLACEHOLDERS */}
-        {activeTab === 'body' && (
-          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center shadow-xs">
-            <h2 className="text-xl font-black text-slate-900">Body Challenge Module</h2>
-          </div>
-        )}
-
-        {activeTab === 'diet' && (
-          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center shadow-xs">
-            <h2 className="text-xl font-black text-slate-900">Diet Tracker Module</h2>
-          </div>
-        )}
-
+        {activeTab === 'body' && <BodyChallengeTab userId={session.user.id} />}
         {activeTab === 'profile' && (
-          <div className="bg-white p-8 rounded-2xl border border-slate-200 max-w-2xl mx-auto shadow-xs">
-            <h2 className="text-xl font-black text-slate-900">Profile & Configuration</h2>
-          </div>
+          <ProfileTab
+            userId={session.user.id}
+            userEmail={session.user.email || ''}
+            onProfileUpdate={() => fetchUserProfile(session.user.id)}
+          />
         )}
 
       </main>
     </div>
   );
-};
-
-export default App;
+}
