@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { GoogleGenAI } from '@google/genai';
 
 interface Challenge {
   id?: string;
@@ -41,8 +42,26 @@ export function DashboardTab({ userId }: { userId: string }) {
   const [timerPhase, setTimerPhase] = useState<'upcoming' | 'active' | 'completed'>('active');
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
 
+  // AI Intelligence Dashboard State
+  const [isGeneratingAiReadiness, setIsGeneratingAiReadiness] = useState<boolean>(false);
+  const [aiReadiness, setAiReadiness] = useState<{
+    score: number;
+    tactical_focus: string;
+    cross_tab_insight: string;
+  } | null>(null);
+
+  const getApiKey = () => {
+    return (
+      (import.meta as any).env?.VITE_GEMINI_API_KEY ||
+      (import.meta as any).env?.GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      ''
+    );
+  };
+
   useEffect(() => {
     fetchChallenges();
+    fetchAiReadinessAndPatterns();
   }, [userId]);
 
   useEffect(() => {
@@ -98,10 +117,68 @@ export function DashboardTab({ userId }: { userId: string }) {
     }
   };
 
+  const fetchAiReadinessAndPatterns = async () => {
+    setIsGeneratingAiReadiness(true);
+
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        setIsGeneratingAiReadiness(false);
+        return;
+      }
+
+      const today = new Date().toISOString().split('T')[0];
+
+      const [{ data: habits }, { data: logs }, { data: workouts }] = await Promise.all([
+        supabase.from('habits').select('*').eq('user_id', userId),
+        supabase.from('daily_logs').select('*').eq('user_id', userId).eq('log_date', today).maybeSingle(),
+        supabase.from('daily_workout_logs').select('*').eq('user_id', userId).eq('log_date', today),
+      ]);
+
+      const totalHabits = habits?.length || 0;
+      const sleepHours = logs?.sleep_hours || 7;
+      const workoutsDone = workouts?.length || 0;
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Analyze user readiness based on metrics:
+      - Sleep Logged: ${sleepHours} hours
+      - Total Habits Active: ${totalHabits}
+      - Workouts Completed Today: ${workoutsDone}
+
+      Generate:
+      1. Daily Readiness & Discipline Score (integer from 0 to 100).
+      2. One tactical focus statement for today.
+      3. One cross-tab pattern insight sentence connecting sleep, workouts, and discipline.
+
+      Return ONLY a JSON object:
+      {
+        "score": number,
+        "tactical_focus": "string",
+        "cross_tab_insight": "string"
+      }`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      let text = response.text || '';
+      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
+      const match = text.match(/\{[\s\S]*\}/);
+
+      if (match) {
+        setAiReadiness(JSON.parse(match[0]));
+      }
+    } catch (err) {
+      console.error('AI readiness analysis fallback used:', err);
+    } finally {
+      setIsGeneratingAiReadiness(false);
+    }
+  };
+
   const startNewChallenge = async () => {
     if (!customDays || customDays <= 0 || !startDateStr) return;
 
-    // Archive any running active challenge
     if (activeChallenge?.id) {
       await supabase
         .from('challenges')
@@ -148,7 +225,51 @@ export function DashboardTab({ userId }: { userId: string }) {
   return (
     <div className="space-y-6">
       
-      {/* 1. IN PROGRESS / ACTIVE CHALLENGE */}
+      {/* 1. AI DAILY READINESS & CROSS-TAB PATTERN RECOGNITION */}
+      <div className="p-6 bg-linear-to-r from-slate-900 to-emerald-950 rounded-2xl text-white shadow-md space-y-4">
+        <div className="flex items-center justify-between border-b border-emerald-800/60 pb-3">
+          <div className="flex items-center gap-2">
+            <span className="text-2xl">🧠</span>
+            <h2 className="text-lg font-black tracking-tight text-white">AI Unified Intelligence & Readiness</h2>
+          </div>
+          <button
+            type="button"
+            onClick={fetchAiReadinessAndPatterns}
+            disabled={isGeneratingAiReadiness}
+            className="text-xs font-bold text-emerald-300 bg-emerald-900/60 hover:bg-emerald-800 border border-emerald-700 px-3 py-1.5 rounded-xl cursor-pointer"
+          >
+            {isGeneratingAiReadiness ? 'AI Analyzing...' : '🔄 Refresh Readiness'}
+          </button>
+        </div>
+
+        {aiReadiness ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="bg-white/10 p-4 rounded-xl border border-white/10 flex flex-col justify-between">
+              <span className="text-[10px] font-black uppercase text-emerald-300 block">Daily Readiness Index</span>
+              <div className="flex items-baseline gap-2 mt-1">
+                <span className="text-3xl font-black text-emerald-400">{aiReadiness.score}</span>
+                <span className="text-xs text-slate-300">/ 100</span>
+              </div>
+            </div>
+
+            <div className="bg-white/10 p-4 rounded-xl border border-white/10">
+              <span className="text-[10px] font-black uppercase text-emerald-300 block">Tactical Focus</span>
+              <p className="text-xs font-semibold mt-1 text-slate-100">{aiReadiness.tactical_focus}</p>
+            </div>
+
+            <div className="bg-white/10 p-4 rounded-xl border border-white/10">
+              <span className="text-[10px] font-black uppercase text-emerald-300 block">Cross-Tab Pattern Insight</span>
+              <p className="text-xs font-semibold mt-1 text-slate-100">{aiReadiness.cross_tab_insight}</p>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-300 italic">
+            Click "Refresh Readiness" to synthesize habits, sleep, and workouts into a daily readiness score.
+          </p>
+        )}
+      </div>
+
+      {/* 2. IN PROGRESS / ACTIVE CHALLENGE SPRINT */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <h2 className="text-xl font-black text-slate-900 border-b border-slate-100 pb-3">
           ⚡ In-Progress Discipline Sprint
@@ -200,7 +321,6 @@ export function DashboardTab({ userId }: { userId: string }) {
             </div>
           </div>
         ) : (
-          /* Launch Form */
           <div className="space-y-4">
             <p className="text-xs text-slate-500">No active sprint running. Launch a new precision countdown sprint below:</p>
 
@@ -245,7 +365,7 @@ export function DashboardTab({ userId }: { userId: string }) {
         )}
       </div>
 
-      {/* 2. COMPLETED CHALLENGES */}
+      {/* 3. COMPLETED CHALLENGES */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <h2 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-3">
           🏆 Completed Challenges
@@ -278,7 +398,7 @@ export function DashboardTab({ userId }: { userId: string }) {
         )}
       </div>
 
-      {/* 3. ARCHIVED CHALLENGES */}
+      {/* 4. ARCHIVED CHALLENGES */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <h2 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-3">
           📁 Archived / Stopped Challenges

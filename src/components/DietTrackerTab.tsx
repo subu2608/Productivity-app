@@ -60,6 +60,14 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [foodLogs, setFoodLogs] = useState<FoodLogItem[]>([]);
   const [isCalculatingTargets, setIsCalculatingTargets] = useState<boolean>(false);
 
+  // Natural Language Quick Log State
+  const [naturalMealQuery, setNaturalMealQuery] = useState<string>('');
+  const [isParsingNaturalText, setIsParsingNaturalText] = useState<boolean>(false);
+
+  // One-Tap Macro Swapper State
+  const [aiMacroSwap, setAiMacroSwap] = useState<string | null>(null);
+  const [isGeneratingSwap, setIsGeneratingSwap] = useState<boolean>(false);
+
   // Form State
   const [mealSlot, setMealSlot] = useState<string>('Breakfast');
   const [foodName, setFoodName] = useState<string>('');
@@ -67,7 +75,15 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [weightGrams, setWeightGrams] = useState<string>('150');
   const [isLoggingFood, setIsLoggingFood] = useState<boolean>(false);
 
-  // Daily Quote Selection based on selected date
+  const getApiKey = () => {
+    return (
+      (import.meta as any).env?.VITE_GEMINI_API_KEY ||
+      (import.meta as any).env?.GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      ''
+    );
+  };
+
   const getDailyAffirmation = (dateStr: string) => {
     let hash = 0;
     for (let i = 0; i < dateStr.length; i++) {
@@ -115,15 +131,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     else setFoodLogs([]);
   };
 
-  const getApiKey = () => {
-    return (
-      (import.meta as any).env?.VITE_GEMINI_API_KEY ||
-      (import.meta as any).env?.GEMINI_API_KEY ||
-      process.env.GEMINI_API_KEY ||
-      ''
-    );
-  };
-
   const generateAiTargets = async (dateStr: string) => {
     setIsCalculatingTargets(true);
 
@@ -156,7 +163,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       "daily_calories" (integer), "protein_grams" (number), "carbs_grams" (number), "fat_grams" (number), "fiber_grams" (number). Do not wrap in markdown syntax.`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash',
         contents: prompt,
       });
 
@@ -192,14 +199,95 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     setIsCalculatingTargets(false);
   };
 
-  // Dynamic AI Nutrition Analysis with cleaned backticks and custom food fallback
+  // AI Natural Language Quick Log
+  const handleNaturalLanguageLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!naturalMealQuery.trim()) return;
+
+    setIsParsingNaturalText(true);
+
+    try {
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Parse this natural meal text: "${naturalMealQuery}"
+      Target Meal Slot: ${mealSlot}
+
+      Estimate nutritional breakdown accurately into JSON format:
+      {
+        "food_name": "clean descriptive name",
+        "servings_count": number,
+        "weight_grams": number,
+        "calories": integer,
+        "protein_g": number,
+        "carbs_g": number,
+        "fat_g": number,
+        "fiber_g": number
+      }`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+      const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
+
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const payload = {
+          user_id: userId,
+          log_date: selectedDate,
+          meal_slot: mealSlot,
+          food_name: parsed.food_name || naturalMealQuery,
+          servings_count: parsed.servings_count || 1,
+          weight_grams: parsed.weight_grams || 150,
+          calories: parsed.calories || 250,
+          protein_g: parsed.protein_g || 10,
+          carbs_g: parsed.carbs_g || 30,
+          fat_g: parsed.fat_g || 8,
+          fiber_g: parsed.fiber_g || 4,
+        };
+
+        await supabase.from('food_logs').insert(payload);
+        setNaturalMealQuery('');
+        fetchFoodLogs(selectedDate);
+      }
+    } catch (err) {
+      console.error('Natural language parsing error:', err);
+    } finally {
+      setIsParsingNaturalText(false);
+    }
+  };
+
+  // One-Tap Macro Swapper
+  const handleGenerateMacroSwap = async () => {
+    setIsGeneratingSwap(true);
+
+    try {
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Give a single high-protein, low-calorie healthier swap recommendation for a user whose daily calorie intake is currently ${totals.cals} / ${targets.daily_calories} kcal. Format in 1-2 punchy sentences.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      setAiMacroSwap(response.text || 'Replace heavy carb side-dishes with steamed vegetables or grilled lean chicken for high satiety.');
+    } catch (err) {
+      console.error('Macro swapper fallback used:', err);
+    } finally {
+      setIsGeneratingSwap(false);
+    }
+  };
+
   const handleAddFood = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!foodName.trim()) return;
 
     setIsLoggingFood(true);
 
-    // Dynamic heuristic calculation in case API is unreachable
     const wGrams = parseFloat(weightGrams) || 100;
     const sCount = parseFloat(servingsCount) || 1;
     const totalGrams = wGrams * sCount;
@@ -215,17 +303,11 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     try {
       const apiKey = getApiKey();
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Accurately estimate the total nutrition for:
-      Food Item: "${foodName}"
-      Portions: ${sCount} serving(s) weighing total ${totalGrams} grams.
-      Meal Type: ${mealSlot}
-
-      Return ONLY a JSON object with raw numbers for keys: 
-      "calories" (integer), "protein_g" (number), "carbs_g" (number), "fat_g" (number), "fiber_g" (number). 
-      Example output: {"calories": 320, "protein_g": 12.5, "carbs_g": 45.0, "fat_g": 9.0, "fiber_g": 3.2}`;
+      const prompt = `Estimate total nutrition for: "${foodName}", ${sCount} serving(s) weighing total ${totalGrams} grams.
+      Return ONLY JSON: {"calories": 320, "protein_g": 12.5, "carbs_g": 45.0, "fat_g": 9.0, "fiber_g": 3.2}`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash',
         contents: prompt,
       });
 
@@ -263,8 +345,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     if (!error) {
       setFoodName('');
       fetchFoodLogs(selectedDate);
-    } else {
-      alert(`Error logging food: ${error.message}`);
     }
   };
 
@@ -287,7 +367,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   return (
     <div className="space-y-6">
       
-      {/* DAILY MOTIVATIONAL DIET AFFIRMATION BANNER */}
+      {/* DAILY AFFIRMATION BANNER */}
       <div className="p-4 bg-linear-to-r from-emerald-900 to-slate-900 rounded-2xl text-white shadow-md flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <span className="text-2xl">🔥</span>
@@ -302,7 +382,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </div>
       </div>
 
-      {/* GLOBAL DATE SELECTOR */}
+      {/* DATE SELECTOR */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <span className="text-sm font-black text-slate-900">🥗 Diet Log Date:</span>
@@ -326,17 +406,33 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-xl font-black text-slate-900">AI Daily Macro & Calorie Targets</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Calculated based on your weight loss challenge goals</p>
+            <p className="text-xs text-slate-500 mt-0.5">Calculated based on your target weight goals</p>
           </div>
-          <button
-            type="button"
-            onClick={() => generateAiTargets(selectedDate)}
-            disabled={isCalculatingTargets}
-            className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50"
-          >
-            {isCalculatingTargets ? 'AI Recalculating...' : '🔄 Recalculate AI Plan'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleGenerateMacroSwap}
+              disabled={isGeneratingSwap}
+              className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
+            >
+              💡 One-Tap Macro Swapper
+            </button>
+            <button
+              type="button"
+              onClick={() => generateAiTargets(selectedDate)}
+              disabled={isCalculatingTargets}
+              className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50"
+            >
+              {isCalculatingTargets ? 'AI Recalculating...' : '🔄 Recalculate AI Plan'}
+            </button>
+          </div>
         </div>
+
+        {aiMacroSwap && (
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-semibold">
+            💡 <strong>AI Smart Swap Suggestion:</strong> {aiMacroSwap}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1">
@@ -381,10 +477,36 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </div>
       </div>
 
-      {/* LOG FOOD INTAKE & AI NUTRITION CALCULATOR */}
+      {/* NATURAL LANGUAGE QUICK LOG */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="border-b border-slate-100 pb-2">
+          <h2 className="text-lg font-black text-slate-900">⚡ Natural Language Quick-Log</h2>
+          <p className="text-xs text-slate-500">Describe your meal in plain English (e.g. "2 idlys, sambar, and black coffee")</p>
+        </div>
+
+        <form onSubmit={handleNaturalLanguageLog} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            required
+            placeholder="e.g. 2 boiled eggs, 1 bowl oatmeal with almonds, and black coffee"
+            value={naturalMealQuery}
+            onChange={(e) => setNaturalMealQuery(e.target.value)}
+            className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
+          />
+          <button
+            type="submit"
+            disabled={isParsingNaturalText}
+            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+          >
+            {isParsingNaturalText ? 'AI Parsing...' : '⚡ Quick Log Meal'}
+          </button>
+        </form>
+      </div>
+
+      {/* LOG FOOD INTAKE & DETAILED FORM */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
         <div className="border-b border-slate-100 pb-3">
-          <h2 className="text-xl font-black text-slate-900">Log Food Intake</h2>
+          <h2 className="text-xl font-black text-slate-900">Log Itemized Food Intake</h2>
           <p className="text-xs text-slate-500 mt-0.5">Gemini AI computes exact calories, protein, carbs, fat, and fiber per item</p>
         </div>
 

@@ -12,6 +12,9 @@ interface BodyMetricRecord {
   body_fat_pct: number;
   target_weight_kg: number;
   target_calorie_burn: number;
+  normal_weight_min_kg?: number;
+  normal_weight_max_kg?: number;
+  transformation_pace?: string;
 }
 
 interface WorkoutLibraryItem {
@@ -33,6 +36,24 @@ interface DailyWorkoutItem {
   is_completed: boolean;
 }
 
+interface GeneratedExercise {
+  id: string;
+  name: string;
+  details: string;
+  category?: string;
+}
+
+interface GeneratedSession {
+  session_type: string;
+  exercises: GeneratedExercise[];
+}
+
+interface GeneratedDayPlan {
+  day_name: string;
+  focus: string;
+  sessions: GeneratedSession[];
+}
+
 export function BodyChallengeTab({ userId }: { userId: string }) {
   const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split('T')[0]
@@ -40,12 +61,31 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
   // Body Metrics State
   const [latestMetric, setLatestMetric] = useState<BodyMetricRecord | null>(null);
-  const [metricHistory, setMetricHistory] = useState<BodyMetricRecord[]>([]);
+  const [, setMetricHistory] = useState<BodyMetricRecord[]>([]);
   const [heightCm, setHeightCm] = useState<string>('');
   const [weightKg, setWeightKg] = useState<string>('');
   const [dob, setDob] = useState<string>('');
+  const [transformationPace, setTransformationPace] = useState<'light' | 'optimal' | 'aggressive'>('optimal');
   const [showMetricForm, setShowMetricForm] = useState<boolean>(false);
   const [isCalculatingMetrics, setIsCalculatingMetrics] = useState<boolean>(false);
+
+  // Normal Weight Range calculated state
+  const [normalWeightMin, setNormalWeightMin] = useState<number>(0);
+  const [normalWeightMax, setNormalWeightMax] = useState<number>(0);
+
+  // AI Intelligence Features
+  const [progressiveOverloadTip, setProgressiveOverloadTip] = useState<string | null>(null);
+  const [recoveryAlert, setRecoveryAlert] = useState<{ status: 'Optimal' | 'Warning'; message: string } | null>(null);
+  const [isCheckingRecovery, setIsCheckingRecovery] = useState<boolean>(false);
+
+  // AI Workout Generator Inputs & State
+  const [activeSubTab, setActiveSubTab] = useState<'tracker' | 'ai_plan'>('tracker');
+  const [workoutLocation, setWorkoutLocation] = useState<'Gym' | 'Home'>('Gym');
+  const [dailyFrequency, setDailyFrequency] = useState<'1 time' | '2 times'>('1 time');
+  const [workoutFocus, setWorkoutFocus] = useState<string>('Fat Loss & Muscle Retention');
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState<boolean>(false);
+  const [aiWeeklyPlan, setAiWeeklyPlan] = useState<GeneratedDayPlan[]>([]);
+  const [modifyingExId, setModifyingExId] = useState<string | null>(null);
 
   // Workout Library (Dropdown Items)
   const [workoutLibrary, setWorkoutLibrary] = useState<WorkoutLibraryItem[]>([]);
@@ -66,6 +106,15 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   const [durationMins, setDurationMins] = useState<string>('15');
   const [isCalculatingCals, setIsCalculatingCals] = useState<boolean>(false);
 
+  const getApiKey = () => {
+    return (
+      (import.meta as any).env?.VITE_GEMINI_API_KEY ||
+      (import.meta as any).env?.GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      ''
+    );
+  };
+
   useEffect(() => {
     fetchWorkoutLibrary();
     fetchLatestBodyMetrics();
@@ -75,6 +124,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   useEffect(() => {
     fetchDailyWorkouts(selectedDate);
     fetchDailyCalorieTarget(selectedDate);
+    checkRecoveryAndOverloadStatus(selectedDate);
   }, [selectedDate, userId]);
 
   const fetchWorkoutLibrary = async () => {
@@ -117,6 +167,10 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       if (data.target_calorie_burn) {
         setTargetBurnCals(data.target_calorie_burn);
       }
+
+      const hM = data.height_cm / 100;
+      setNormalWeightMin(parseFloat((18.5 * hM * hM).toFixed(1)));
+      setNormalWeightMax(parseFloat((24.9 * hM * hM).toFixed(1)));
     }
   };
 
@@ -155,46 +209,121 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
-  // ISSUE 1 & 2 FIXED: Save Metrics & Use Gemini AI to compute targets, BMI, Body Fat %, Target Weight & Target Calories
+  const checkRecoveryAndOverloadStatus = async (dateStr: string) => {
+    setIsCheckingRecovery(true);
+
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        setIsCheckingRecovery(false);
+        return;
+      }
+
+      const [{ data: workouts }, { data: sleepLog }] = await Promise.all([
+        supabase.from('daily_workout_logs').select('*').eq('user_id', userId).eq('log_date', dateStr),
+        supabase.from('daily_logs').select('sleep_hours').eq('user_id', userId).eq('log_date', dateStr).maybeSingle(),
+      ]);
+
+      const totalBurn = (workouts || []).reduce((acc, w) => acc + (w.calories_burned || 0), 0);
+      const sleep = sleepLog?.sleep_hours || 7.5;
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Analyze workout volume & recovery for date ${dateStr}:
+      - Total Calorie Burn Logged: ${totalBurn} kcal
+      - Sleep Duration Logged: ${sleep} hours
+      - Target Calorie Burn: ${targetBurnCals} kcal
+
+      Tasks:
+      1. Determine Overtraining / Recovery status ("Optimal" or "Warning").
+      2. Write a 1-sentence recovery recommendation.
+      3. Recommend a progressive overload target for tomorrow's strength workout.
+
+      Return ONLY a JSON object:
+      {
+        "status": "Optimal" | "Warning",
+        "recovery_message": "string",
+        "progressive_overload_tip": "string"
+      }`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      let text = response.text || '';
+      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
+      const match = text.match(/\{[\s\S]*\}/);
+
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        setRecoveryAlert({
+          status: parsed.status === 'Warning' ? 'Warning' : 'Optimal',
+          message: parsed.recovery_message,
+        });
+        setProgressiveOverloadTip(parsed.progressive_overload_tip);
+      }
+    } catch (err) {
+      console.error('AI Recovery Check fallback:', err);
+    } finally {
+      setIsCheckingRecovery(false);
+    }
+  };
+
   const handleSaveBodyMetrics = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!heightCm || !weightKg || !dob) return;
 
     setIsCalculatingMetrics(true);
 
+    const hM = parseFloat(heightCm) / 100;
+    const w = parseFloat(weightKg);
+    const minW = parseFloat((18.5 * hM * hM).toFixed(1));
+    const maxW = parseFloat((24.9 * hM * hM).toFixed(1));
+    setNormalWeightMin(minW);
+    setNormalWeightMax(maxW);
+
     let calculatedData = {
-      bmi: 22.5,
-      body_fat_pct: 18.0,
-      target_weight_kg: parseFloat(weightKg),
-      target_calorie_burn: 500,
+      bmi: parseFloat((w / (hM * hM)).toFixed(1)),
+      body_fat_pct: 20.0,
+      target_weight_kg: parseFloat((22 * hM * hM).toFixed(1)),
+      target_calorie_burn: transformationPace === 'light' ? 400 : transformationPace === 'aggressive' ? 700 : 550,
     };
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const prompt = `Given a user with Height: ${heightCm} cm, Current Weight: ${weightKg} kg, and Date of Birth: ${dob}, calculate their exact BMI, estimated Body Fat %, ideal Target Weight (kg) for health, and recommended Daily Calorie Burn Target (kcal) for fitness progress. Return ONLY a valid JSON object with keys: bmi (number), body_fat_pct (number), target_weight_kg (number), target_calorie_burn (number).`;
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Perform physiological calculations:
+      - Height: ${heightCm} cm, Weight: ${weightKg} kg, DOB: ${dob}
+      - Pace: ${transformationPace}
+
+      Return ONLY JSON:
+      {
+        "bmi": number,
+        "body_fat_pct": number,
+        "target_weight_kg": number,
+        "target_calorie_burn": number
+      }`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash',
         contents: prompt,
       });
 
-      const text = response.text?.trim() || '';
+      let text = response.text || '';
+      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
       const jsonMatch = text.match(/\{[\s\S]*\}/);
+
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
         calculatedData = {
-          bmi: parseFloat(parsed.bmi) || 22.0,
-          body_fat_pct: parseFloat(parsed.body_fat_pct) || 18.0,
-          target_weight_kg: parseFloat(parsed.target_weight_kg) || parseFloat(weightKg),
-          target_calorie_burn: parseInt(parsed.target_calorie_burn, 10) || 500,
+          bmi: parseFloat(parsed.bmi) || calculatedData.bmi,
+          body_fat_pct: parseFloat(parsed.body_fat_pct) || calculatedData.body_fat_pct,
+          target_weight_kg: parseFloat(parsed.target_weight_kg) || calculatedData.target_weight_kg,
+          target_calorie_burn: parseInt(parsed.target_calorie_burn, 10) || calculatedData.target_calorie_burn,
         };
       }
     } catch (err) {
-      console.error('AI calculation fallback used:', err);
-      const hM = parseFloat(heightCm) / 100;
-      const w = parseFloat(weightKg);
-      calculatedData.bmi = parseFloat((w / (hM * hM)).toFixed(1));
-      calculatedData.target_weight_kg = parseFloat((22 * hM * hM).toFixed(1));
+      console.error('AI metrics fallback used:', err);
     }
 
     const payload = {
@@ -225,6 +354,99 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
+  const handleGenerateAiWorkoutPlan = async () => {
+    setIsGeneratingPlan(true);
+
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        alert('API Key Missing: Please add VITE_GEMINI_API_KEY to your .env file.');
+        setIsGeneratingPlan(false);
+        return;
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Generate a 7-day weekly workout schedule starting from date ${selectedDate}.
+      User Parameters:
+      - Current Weight: ${weightKg || '75'} kg, Height: ${heightCm || '175'} cm
+      - Location: ${workoutLocation}
+      - Daily Frequency: ${dailyFrequency}
+      - Goal: ${workoutFocus}
+
+      Return ONLY a JSON array of 7 day objects:
+      [
+        {
+          "day_name": "Monday (${selectedDate})",
+          "focus": "Chest & Cardio",
+          "sessions": [
+            {
+              "session_type": "${dailyFrequency === '2 times' ? 'Morning Session' : 'Main Workout'}",
+              "exercises": [
+                { "id": "day1-ex1", "name": "Running", "details": "2 km at 8 Km/hr pace" },
+                { "id": "day1-ex2", "name": "Bench Press", "details": "4 sets x 10 reps @ 50kg" }
+              ]
+            }
+          ]
+        }
+      ]`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      let text = response.text || '';
+      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
+      const jsonMatch = text.match(/\[[\s\S]*\]/);
+
+      if (jsonMatch) {
+        setAiWeeklyPlan(JSON.parse(jsonMatch[0]));
+      }
+    } catch (err: any) {
+      console.error('AI plan error:', err);
+      alert(`Could not generate workout plan: ${err?.message || 'Check browser console'}`);
+    } finally {
+      setIsGeneratingPlan(false);
+    }
+  };
+
+  const handleRequestAlternateExercise = async (dayIndex: number, sessionIndex: number, exIndex: number, currentEx: GeneratedExercise) => {
+    setModifyingExId(currentEx.id);
+
+    try {
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+
+      const prompt = `The user cannot perform: "${currentEx.name}" (${currentEx.details}) in a ${workoutLocation} setup.
+      Provide 1 alternative exercise targeting similar muscles.
+      Return ONLY JSON: { "name": "Alternative Name", "details": "Sets, reps, or distance" }`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      let text = response.text || '';
+      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
+      const jsonMatch = text.match(/\{[\s\S]*\}/);
+
+      if (jsonMatch) {
+        const alt = JSON.parse(jsonMatch[0]);
+        const updatedPlan = [...aiWeeklyPlan];
+        updatedPlan[dayIndex].sessions[sessionIndex].exercises[exIndex] = {
+          id: currentEx.id,
+          name: alt.name || 'Alternate Exercise',
+          details: alt.details || '3 sets x 12 reps',
+        };
+        setAiWeeklyPlan(updatedPlan);
+      }
+    } catch (err) {
+      console.error('Failed to get exercise substitution:', err);
+    } finally {
+      setModifyingExId(null);
+    }
+  };
+
   const handleAddNewWorkoutToLibrary = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLibName.trim()) return;
@@ -245,7 +467,6 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
-  // ISSUE 3 FIXED: Use Gemini AI to calculate calories burned based on workout details entered
   const handleAddDailyWorkout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLibraryName) return;
@@ -256,19 +477,16 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     const userW = latestMetric?.weight_kg || 75;
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const prompt = `Calculate the total calories burned for a workout with the following details:
-      - Workout Name: ${selectedLibraryName}
-      - Category: ${workoutCategory}
-      - Sets: ${sets}
-      - Reps per Set: ${repsPerSet}
-      - Weight Lifted: ${weightLifted} kg
-      - Duration: ${durationMins} minutes
-      - User Body Weight: ${userW} kg
-      Return ONLY a single integer number representing total calories burned (kcal).`;
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Calculate calories burned for workout:
+      - Workout: ${selectedLibraryName}, Category: ${workoutCategory}
+      - Sets: ${sets}, Reps: ${repsPerSet}, Weight: ${weightLifted} kg, Mins: ${durationMins}
+      - User Weight: ${userW} kg
+      Return ONLY a single integer representing total kcal burned.`;
 
       const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash',
         contents: prompt,
       });
 
@@ -278,7 +496,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         calculatedCals = parseInt(match[0], 10);
       }
     } catch (err) {
-      console.error('AI calorie estimation fallback used:', err);
+      console.error('AI calorie fallback used:', err);
       calculatedCals = parseInt(durationMins, 10) * 7;
     }
 
@@ -300,6 +518,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
     if (!error) {
       fetchDailyWorkouts(selectedDate);
+      checkRecoveryAndOverloadStatus(selectedDate);
     }
   };
 
@@ -327,10 +546,10 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   return (
     <div className="space-y-6">
       
-      {/* GLOBAL DATE SELECTOR */}
+      {/* DATE SELECTOR */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-black text-slate-900">📅 Active Log Date:</span>
+          <span className="text-sm font-black text-slate-900">🏋️ Active Log Date:</span>
           <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
             {selectedDate}
           </span>
@@ -346,13 +565,45 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         </div>
       </div>
 
+      {/* AI RECOVERY & OVERLOAD STATUS BANNER */}
+      {recoveryAlert && (
+        <div className={`p-4 rounded-2xl border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          recoveryAlert.status === 'Warning' 
+            ? 'bg-amber-50 border-amber-200 text-amber-950' 
+            : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+        }`}>
+          <div className="flex items-start gap-3">
+            <span className="text-2xl">{recoveryAlert.status === 'Warning' ? '⚠️' : '💪'}</span>
+            <div>
+              <span className="text-[10px] font-black uppercase tracking-wider block opacity-80">
+                AI Recovery & Progressive Overload Evaluator
+              </span>
+              <p className="text-xs font-bold mt-0.5">{recoveryAlert.message}</p>
+              {progressiveOverloadTip && (
+                <p className="text-xs font-semibold mt-1 opacity-90">
+                  ⚡ <strong>Next Target Overload:</strong> {progressiveOverloadTip}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => checkRecoveryAndOverloadStatus(selectedDate)}
+            disabled={isCheckingRecovery}
+            className="text-xs font-bold px-3 py-1.5 rounded-xl border bg-white border-slate-200 cursor-pointer hover:bg-slate-50 self-start sm:self-auto"
+          >
+            {isCheckingRecovery ? 'Analyzing...' : '🔄 Re-evaluate'}
+          </button>
+        </div>
+      )}
+
       {/* 1. WEEKLY BODY METRICS & AI TARGET CALCULATOR */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-xl font-black text-slate-900">Weekly Body Metrics & AI Targets</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Gemini AI calculates BMI, Body Fat %, Target Weight, and Calorie Burn Targets automatically.
+              Gemini AI evaluates BMI, Body Fat %, Normal Range, and Calorie Burn Target
             </p>
           </div>
           <button
@@ -360,14 +611,14 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             onClick={() => setShowMetricForm(!showMetricForm)}
             className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
           >
-            {showMetricForm ? 'Close Form' : '+ Log Weekly Metrics'}
+            {showMetricForm ? 'Close Form' : '+ Log Baseline Metrics'}
           </button>
         </div>
 
         {showMetricForm && (
           <form onSubmit={handleSaveBodyMetrics} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
             <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">Update Baseline Details</h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Height (cm) *
@@ -409,6 +660,21 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                 />
               </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Transformation Pace *
+                </label>
+                <select
+                  value={transformationPace}
+                  onChange={(e) => setTransformationPace(e.target.value as any)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                >
+                  <option value="light">Light (Steady)</option>
+                  <option value="optimal">Optimal (Recommended)</option>
+                  <option value="aggressive">Aggressive (High Deficit)</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2">
@@ -417,269 +683,419 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                 disabled={isCalculatingMetrics}
                 className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
               >
-                {isCalculatingMetrics ? 'AI Calculating Targets...' : 'Save & Calculate with AI'}
+                {isCalculatingMetrics ? 'AI Calculating Metrics...' : 'Save & Calculate with AI'}
               </button>
             </div>
           </form>
         )}
 
         {latestMetric ? (
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Current Weight</span>
-              <span className="text-xl font-black text-slate-900">{latestMetric.weight_kg} kg</span>
+              <span className="text-lg font-black text-slate-900">{latestMetric.weight_kg} kg</span>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">AI BMI</span>
-              <span className="text-xl font-black text-slate-900">{latestMetric.bmi}</span>
+              <span className="text-lg font-black text-slate-900">{latestMetric.bmi}</span>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">AI Body Fat %</span>
-              <span className="text-xl font-black text-slate-900">{latestMetric.body_fat_pct}%</span>
+              <span className="text-lg font-black text-slate-900">{latestMetric.body_fat_pct}%</span>
+            </div>
+
+            <div className="p-3.5 bg-sky-50 border border-sky-200 rounded-xl space-y-0.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800 block">Healthy Range</span>
+              <span className="text-sm font-black text-sky-950">
+                {normalWeightMin && normalWeightMax ? `${normalWeightMin} - ${normalWeightMax} kg` : '18.5 - 24.9 BMI'}
+              </span>
             </div>
 
             <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">🎯 AI Target Weight</span>
-              <span className="text-xl font-black text-emerald-900">{latestMetric.target_weight_kg} kg</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">AI Target Weight</span>
+              <span className="text-lg font-black text-emerald-900">{latestMetric.target_weight_kg} kg</span>
             </div>
 
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-0.5 col-span-2 md:col-span-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">🔥 AI Target Burn</span>
-              <span className="text-xl font-black text-amber-900">{targetBurnCals} kcal</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                Daily Burn ({transformationPace})
+              </span>
+              <span className="text-lg font-black text-amber-900">{targetBurnCals} kcal</span>
             </div>
           </div>
         ) : (
           <p className="text-xs text-slate-400 text-center py-2">
-            No body metrics logged yet. Click "+ Log Weekly Metrics" above.
+            No body metrics logged yet. Click "+ Log Baseline Metrics" above.
           </p>
         )}
       </div>
 
-      {/* WEEKLY BASELINE HISTORY TABLE */}
-        {metricHistory.length > 0 && (
-          <div className="pt-3 border-t border-slate-100">
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-600 mb-2">📜 Weekly Baseline History</h3>
-            <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-              {metricHistory.map((rec) => (
-                <div key={rec.id || rec.log_date} className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs font-medium">
-                  <span className="font-bold text-slate-900">{rec.log_date}</span>
-                  <span className="text-slate-700">{rec.weight_kg} kg</span>
-                  <span className="text-slate-600">BMI: {rec.bmi}</span>
-                  <span className="text-slate-600">Body Fat: {rec.body_fat_pct}%</span>
-                  <span className="text-emerald-800 font-bold">Target: {rec.target_weight_kg} kg</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+      {/* SUB-TAB TOGGLE: TRACKER VS AI WORKOUT GENERATOR */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('tracker')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeSubTab === 'tracker'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          🏋️ Daily Workout Tracker
+        </button>
 
-      {/* 2. CALORIE BURN COMPARISON ENGINE */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-lg font-black text-slate-900">Daily Calorie Burn Comparison</h2>
-            <p className="text-xs text-slate-500 mt-0.5">AI Target Burn vs Actual Workouts for {selectedDate}</p>
-          </div>
-          <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
-            {actualCaloriesBurned} / {targetBurnCals} kcal ({burnPct}%)
-          </span>
-        </div>
-
-        <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
-          <div
-            className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
-            style={{ width: `${burnPct}%` }}
-          />
-        </div>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('ai_plan')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeSubTab === 'ai_plan'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          🤖 AI Weekly Workout Generator
+        </button>
       </div>
 
-      {/* 3. DAILY WORKOUT LOGGING & GEMINI AI CALORIE BURN */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
-        
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-xl font-black text-slate-900">Daily Workout Tracker</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Select workout, enter metrics, and let Gemini AI compute calories burned</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowNewLibraryModal(true)}
-            className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl border border-emerald-200 transition-all cursor-pointer"
-          >
-            + Add New Workout Option
-          </button>
-        </div>
-
-        <form onSubmit={handleAddDailyWorkout} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Workout Name *
-              </label>
-              <select
-                value={selectedLibraryName}
-                onChange={(e) => {
-                  setSelectedLibraryName(e.target.value);
-                  const found = workoutLibrary.find((w) => w.name === e.target.value);
-                  if (found) setWorkoutCategory(found.category);
-                }}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
-              >
-                {workoutLibrary.map((item) => (
-                  <option key={item.id || item.name} value={item.name}>
-                    {item.name} ({item.category})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Category
-              </label>
-              <select
-                value={workoutCategory}
-                onChange={(e) => setWorkoutCategory(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
-              >
-                <option value="Strength">Strength Training</option>
-                <option value="Cardio">Cardio / Running</option>
-                <option value="HIIT">HIIT / Circuit</option>
-                <option value="Flexibility">Flexibility / Yoga</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Sets
-              </label>
-              <input
-                type="number"
-                min="0"
-                value={sets}
-                onChange={(e) => setSets(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Reps (per set)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. 12, 10, 8"
-                value={repsPerSet}
-                onChange={(e) => setRepsPerSet(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Weight Lifted (kg)
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                placeholder="e.g. 50"
-                value={weightLifted}
-                onChange={(e) => setWeightLifted(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Mins Spent
-              </label>
-              <input
-                type="number"
-                min="1"
-                placeholder="e.g. 25"
-                value={durationMins}
-                onChange={(e) => setDurationMins(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-              />
-            </div>
+      {/* 2. SUB-TAB: AI WORKOUT PLAN GENERATOR */}
+      {activeSubTab === 'ai_plan' && (
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
+          <div className="border-b border-slate-100 pb-3">
+            <h2 className="text-xl font-black text-slate-900">AI Generated Weekly Workout Schedule</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Customized 7-day workout plans tailored to your setup with instant exercise substitution options
+            </p>
           </div>
 
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={isCalculatingCals}
-              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
-            >
-              {isCalculatingCals ? 'Gemini AI Computing Calories...' : '+ Log Workout & Calculate Calories'}
-            </button>
-          </div>
-        </form>
-
-        <div className="space-y-3">
-          <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
-            Logged Workouts for {selectedDate}
-          </h3>
-
-          {dailyWorkouts.length > 0 ? (
-            <div className="space-y-2.5">
-              {dailyWorkouts.map((workout) => (
-                <div
-                  key={workout.id}
-                  className={`p-4 rounded-xl border transition-all flex items-center justify-between gap-3 ${
-                    workout.is_completed ? 'bg-emerald-50/30 border-emerald-200' : 'bg-slate-50 border-slate-200'
-                  }`}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Location / Setup *
+                </label>
+                <select
+                  value={workoutLocation}
+                  onChange={(e) => setWorkoutLocation(e.target.value as any)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
                 >
-                  <div>
-                    <span className={`text-sm font-bold block ${workout.is_completed ? 'line-through text-slate-400' : 'text-slate-900'}`}>
-                      {workout.workout_name}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2 mt-1">
-                      <span className="text-[10px] font-bold text-slate-600 bg-slate-200/60 px-2 py-0.5 rounded">
-                        {workout.category}
-                      </span>
-                      <span className="text-[10px] font-bold text-slate-700 bg-slate-200/60 px-2 py-0.5 rounded">
-                        Sets: {workout.sets} | Reps: {workout.reps_per_set} | Weight: {workout.weight_lifted_kg}kg | Time: {workout.duration_mins}m
-                      </span>
-                      <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
-                        🔥 AI Burn: {workout.calories_burned} kcal
+                  <option value="Gym">Gym (Barbells, Dumbbells, Cables, Machines)</option>
+                  <option value="Home">Home (Bodyweight, Resistance Bands, Dumbbells)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Daily Frequency *
+                </label>
+                <select
+                  value={dailyFrequency}
+                  onChange={(e) => setDailyFrequency(e.target.value as any)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                >
+                  <option value="1 time">1 Session / Day (Standard)</option>
+                  <option value="2 times">2 Sessions / Day (Morning Cardio + Evening Strength)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Workout Focus / Target Goals
+                </label>
+                <input
+                  type="text"
+                  value={workoutFocus}
+                  onChange={(e) => setWorkoutFocus(e.target.value)}
+                  placeholder="e.g. Abs, Chest Strength, Endurance"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleGenerateAiWorkoutPlan}
+                disabled={isGeneratingPlan}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                {isGeneratingPlan ? 'Gemini AI Generating Weekly Plan...' : '⚡ Generate 7-Day AI Workout Schedule'}
+              </button>
+            </div>
+          </div>
+
+          {/* GENERATED 7-DAY SCHEDULE DISPLAY */}
+          {aiWeeklyPlan.length > 0 ? (
+            <div className="space-y-4">
+              <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
+                Your 7-Day Custom Plan
+              </h3>
+
+              <div className="grid grid-cols-1 gap-4">
+                {aiWeeklyPlan.map((dayPlan, dayIdx) => (
+                  <div key={dayIdx} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
+                      <span className="text-sm font-black text-slate-900">{dayPlan.day_name}</span>
+                      <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-lg">
+                        Focus: {dayPlan.focus}
                       </span>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleWorkoutCompletion(workout)}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
-                        workout.is_completed
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-500'
-                      }`}
-                    >
-                      {workout.is_completed ? 'Completed ✓' : 'Mark Done'}
-                    </button>
+                    <div className="space-y-3">
+                      {dayPlan.sessions.map((session, sIdx) => (
+                        <div key={sIdx} className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+                          <span className="text-xs font-black uppercase tracking-wider text-slate-500 block">
+                            📌 {session.session_type}
+                          </span>
 
-                    <button
-                      type="button"
-                      onClick={() => workout.id && deleteDailyWorkout(workout.id)}
-                      className="text-xs font-bold text-rose-500 hover:text-rose-700 px-2 py-1.5 hover:bg-rose-50 rounded-lg cursor-pointer"
-                    >
-                      Delete
-                    </button>
+                          <div className="space-y-2">
+                            {session.exercises.map((ex, exIdx) => (
+                              <div
+                                key={ex.id || exIdx}
+                                className="p-2.5 bg-slate-50 rounded-lg border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <span className="text-xs font-black text-slate-900">{ex.name}</span>
+                                  <span className="text-xs text-slate-600 block sm:inline sm:ml-2">
+                                    • {ex.details}
+                                  </span>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleRequestAlternateExercise(dayIdx, sIdx, exIdx, ex)}
+                                  disabled={modifyingExId === ex.id}
+                                  className="text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-all cursor-pointer self-start sm:self-auto"
+                                >
+                                  {modifyingExId === ex.id ? 'AI Finding Alternate...' : '🔄 Request Alternate'}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           ) : (
-            <p className="text-xs text-slate-400 py-3 text-center">No workouts logged for this date.</p>
+            <p className="text-xs text-slate-400 py-6 text-center">
+              Click "Generate 7-Day AI Workout Schedule" to build your dynamic weekly program.
+            </p>
           )}
         </div>
+      )}
 
-      </div>
+      {/* 3. SUB-TAB: DAILY WORKOUT TRACKER */}
+      {activeSubTab === 'tracker' && (
+        <>
+          {/* DAILY CALORIE BURN PROGRESS */}
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">Daily Calorie Burn Comparison</h2>
+                <p className="text-xs text-slate-500 mt-0.5">AI Target Burn vs Actual Workouts for {selectedDate}</p>
+              </div>
+              <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+                {actualCaloriesBurned} / {targetBurnCals} kcal ({burnPct}%)
+              </span>
+            </div>
 
+            <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
+              <div
+                className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
+                style={{ width: `${burnPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* DAILY LOGGING FORM */}
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-xl font-black text-slate-900">Daily Workout Tracker</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Select workout, enter metrics, and let Gemini AI compute calories burned</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewLibraryModal(true)}
+                className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl border border-emerald-200 transition-all cursor-pointer"
+              >
+                + Add New Workout Option
+              </button>
+            </div>
+
+            <form onSubmit={handleAddDailyWorkout} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Workout Name *
+                  </label>
+                  <select
+                    value={selectedLibraryName}
+                    onChange={(e) => {
+                      setSelectedLibraryName(e.target.value);
+                      const found = workoutLibrary.find((w) => w.name === e.target.value);
+                      if (found) setWorkoutCategory(found.category);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                  >
+                    {workoutLibrary.map((item) => (
+                      <option key={item.id || item.name} value={item.name}>
+                        {item.name} ({item.category})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={workoutCategory}
+                    onChange={(e) => setWorkoutCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                  >
+                    <option value="Strength">Strength Training</option>
+                    <option value="Cardio">Cardio / Running</option>
+                    <option value="HIIT">HIIT / Circuit</option>
+                    <option value="Flexibility">Flexibility / Yoga</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Sets
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={sets}
+                    onChange={(e) => setSets(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Reps (per set)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 12, 10, 8"
+                    value={repsPerSet}
+                    onChange={(e) => setRepsPerSet(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Weight Lifted (kg)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="e.g. 50"
+                    value={weightLifted}
+                    onChange={(e) => setWeightLifted(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Mins Spent
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="e.g. 25"
+                    value={durationMins}
+                    onChange={(e) => setDurationMins(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={isCalculatingCals}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isCalculatingCals ? 'Gemini AI Computing Calories...' : '+ Log Workout & Calculate Calories'}
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-3">
+              <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
+                Logged Workouts for {selectedDate}
+              </h3>
+
+              {dailyWorkouts.length > 0 ? (
+                <div className="space-y-2.5">
+                  {dailyWorkouts.map((workout) => (
+                    <div
+                      key={workout.id}
+                      className={`p-4 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                        workout.is_completed ? 'bg-emerald-50/30 border-emerald-200' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div>
+                        <span className={`text-sm font-bold block ${workout.is_completed ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                          {workout.workout_name}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
+                          <span className="text-[10px] font-bold text-slate-600 bg-slate-200/60 px-2 py-0.5 rounded">
+                            {workout.category}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-700 bg-slate-200/60 px-2 py-0.5 rounded">
+                            Sets: {workout.sets} | Reps: {workout.reps_per_set} | Weight: {workout.weight_lifted_kg}kg | Time: {workout.duration_mins}m
+                          </span>
+                          <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
+                            🔥 AI Burn: {workout.calories_burned} kcal
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleWorkoutCompletion(workout)}
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                            workout.is_completed
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-500'
+                          }`}
+                        >
+                          {workout.is_completed ? 'Completed ✓' : 'Mark Done'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => workout.id && deleteDailyWorkout(workout.id)}
+                          className="text-xs font-bold text-rose-500 hover:text-rose-700 px-2 py-1.5 hover:bg-rose-50 rounded-lg cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 py-3 text-center">No workouts logged for this date.</p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* NEW WORKOUT LIBRARY MODAL */}
       {showNewLibraryModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
