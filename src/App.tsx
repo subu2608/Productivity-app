@@ -4,13 +4,15 @@ import { DashboardTab } from './components/DashboardTab';
 import { HabitChallengeTab } from './components/HabitChallengeTab';
 import { BodyChallengeTab } from './components/BodyChallengeTab';
 import { DietTrackerTab } from './components/DietTrackerTab';
+import { GoalsChallengeTab } from './components/GoalsChallengeTab';
+import { FinanceTrackerTab } from './components/FinanceTrackerTab';
 import { ProfileTab } from './components/ProfileTab';
 import type { Session } from '@supabase/supabase-js';
 
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'habits' | 'body' | 'diet' | 'profile'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'habits' | 'body' | 'diet' | 'goals' | 'finance' | 'profile'>('dashboard');
 
   // User Profile Name State
   const [displayName, setDisplayName] = useState<string>('');
@@ -162,7 +164,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       
-      {/* HEADER BAR (Requirement 4: Displays Profile Name before Sign Out) */}
+      {/* HEADER BAR */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-5xl mx-auto px-4 py-3.5 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -247,6 +249,30 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => setActiveTab('goals')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'goals'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            🎯 Goals & Vision
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('finance')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'finance'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            }`}
+          >
+            💰 Financial Ledger
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('profile')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'profile'
@@ -265,6 +291,8 @@ export function App() {
         )}
         {activeTab === 'body' && <BodyChallengeTab userId={session.user.id} />}
         {activeTab === 'diet' && <DietTrackerTab userId={session.user.id} />}
+        {activeTab === 'goals' && <GoalsChallengeTab userId={session.user.id} />}
+        {activeTab === 'finance' && <FinanceTrackerTab userId={session.user.id} />}
         {activeTab === 'profile' && (
           <ProfileTab
             userId={session.user.id}
