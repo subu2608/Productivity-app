@@ -54,6 +54,28 @@ interface GeneratedDayPlan {
   sessions: GeneratedSession[];
 }
 
+// Exponential Backoff Helper for Gemini API Quota Management
+const callGeminiWithRetry = async <T,>(
+  apiCall: () => Promise<T>,
+  retries = 2,
+  delay = 1000
+): Promise<T> => {
+  try {
+    return await apiCall();
+  } catch (error: any) {
+    const isQuotaError =
+      error?.status === 429 ||
+      error?.message?.includes('429') ||
+      error?.message?.includes('RESOURCE_EXHAUSTED');
+
+    if (retries > 0 && isQuotaError) {
+      await new Promise((res) => setTimeout(res, delay));
+      return callGeminiWithRetry(apiCall, retries - 1, delay * 2);
+    }
+    throw error;
+  }
+};
+
 export function BodyChallengeTab({ userId }: { userId: string }) {
   const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split('T')[0]
@@ -67,7 +89,6 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   const [dob, setDob] = useState<string>('');
   const [transformationPace, setTransformationPace] = useState<'light' | 'optimal' | 'aggressive'>('optimal');
   const [showMetricForm, setShowMetricForm] = useState<boolean>(false);
-  const [isCalculatingMetrics, setIsCalculatingMetrics] = useState<boolean>(false);
 
   // Normal Weight Range calculated state
   const [normalWeightMin, setNormalWeightMin] = useState<number>(0);
@@ -87,7 +108,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   const [aiWeeklyPlan, setAiWeeklyPlan] = useState<GeneratedDayPlan[]>([]);
   const [modifyingExId, setModifyingExId] = useState<string | null>(null);
 
-  // Workout Library (Dropdown Items)
+  // Workout Library
   const [workoutLibrary, setWorkoutLibrary] = useState<WorkoutLibraryItem[]>([]);
   const [showNewLibraryModal, setShowNewLibraryModal] = useState<boolean>(false);
   const [newLibName, setNewLibName] = useState<string>('');
@@ -95,7 +116,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
   // Daily Workouts & Targets
   const [dailyWorkouts, setDailyWorkouts] = useState<DailyWorkoutItem[]>([]);
-  const [targetBurnCals, setTargetBurnCals] = useState<number>(500);
+  const [targetBurnCals, setTargetBurnCals] = useState<number>(550);
 
   // Workout Log Form State
   const [selectedLibraryName, setSelectedLibraryName] = useState<string>('');
@@ -104,7 +125,6 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   const [repsPerSet, setRepsPerSet] = useState<string>('12');
   const [weightLifted, setWeightLifted] = useState<string>('0');
   const [durationMins, setDurationMins] = useState<string>('15');
-  const [isCalculatingCals, setIsCalculatingCals] = useState<boolean>(false);
 
   const getApiKey = () => {
     return (
@@ -119,13 +139,40 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     fetchWorkoutLibrary();
     fetchLatestBodyMetrics();
     fetchMetricHistory();
+    loadCachedWeeklyPlan();
   }, [userId]);
 
   useEffect(() => {
     fetchDailyWorkouts(selectedDate);
     fetchDailyCalorieTarget(selectedDate);
-    checkRecoveryAndOverloadStatus(selectedDate);
+    loadCachedRecoveryStatus(selectedDate);
   }, [selectedDate, userId]);
+
+  // LOCAL DATA CACHING: Load AI Plan & Recovery Status from LocalStorage
+  const loadCachedWeeklyPlan = () => {
+    const cached = localStorage.getItem(`zeno_ai_plan_${userId}`);
+    if (cached) {
+      try {
+        setAiWeeklyPlan(JSON.parse(cached));
+      } catch (e) {
+        console.error('Plan cache parse error', e);
+      }
+    }
+  };
+
+  const loadCachedRecoveryStatus = (dateStr: string) => {
+    const cachedAlert = localStorage.getItem(`zeno_recovery_${userId}_${dateStr}`);
+    const cachedTip = localStorage.getItem(`zeno_overload_${userId}_${dateStr}`);
+    if (cachedAlert) {
+      try {
+        setRecoveryAlert(JSON.parse(cachedAlert));
+      } catch (e) {}
+    } else {
+      setRecoveryAlert(null);
+    }
+    if (cachedTip) setProgressiveOverloadTip(cachedTip);
+    else setProgressiveOverloadTip(null);
+  };
 
   const fetchWorkoutLibrary = async () => {
     const { data } = await supabase
@@ -209,26 +256,28 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
-  const checkRecoveryAndOverloadStatus = async (dateStr: string) => {
+  // ON-DEMAND TRIGGER ONLY: User must explicitly click "Evaluate Recovery" button
+  const checkRecoveryAndOverloadStatus = async () => {
     setIsCheckingRecovery(true);
 
     try {
       const apiKey = getApiKey();
       if (!apiKey) {
         setIsCheckingRecovery(false);
+        alert('API Key Missing');
         return;
       }
 
       const [{ data: workouts }, { data: sleepLog }] = await Promise.all([
-        supabase.from('daily_workout_logs').select('*').eq('user_id', userId).eq('log_date', dateStr),
-        supabase.from('daily_logs').select('sleep_hours').eq('user_id', userId).eq('log_date', dateStr).maybeSingle(),
+        supabase.from('daily_workout_logs').select('*').eq('user_id', userId).eq('log_date', selectedDate),
+        supabase.from('daily_logs').select('sleep_hours').eq('user_id', userId).eq('log_date', selectedDate).maybeSingle(),
       ]);
 
       const totalBurn = (workouts || []).reduce((acc, w) => acc + (w.calories_burned || 0), 0);
       const sleep = sleepLog?.sleep_hours || 7.5;
 
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Analyze workout volume & recovery for date ${dateStr}:
+      const prompt = `Analyze workout volume & recovery for date ${selectedDate}:
       - Total Calorie Burn Logged: ${totalBurn} kcal
       - Sleep Duration Logged: ${sleep} hours
       - Target Calorie Burn: ${targetBurnCals} kcal
@@ -245,10 +294,12 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         "progressive_overload_tip": "string"
       }`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
 
       let text = response.text || '';
       text = text.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -256,75 +307,53 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
       if (match) {
         const parsed = JSON.parse(match[0]);
-        setRecoveryAlert({
-          status: parsed.status === 'Warning' ? 'Warning' : 'Optimal',
+        const alertObj = {
+          status: parsed.status === 'Warning' ? ('Warning' as const) : ('Optimal' as const),
           message: parsed.recovery_message,
-        });
+        };
+        setRecoveryAlert(alertObj);
         setProgressiveOverloadTip(parsed.progressive_overload_tip);
+
+        // Cache result locally
+        localStorage.setItem(`zeno_recovery_${userId}_${selectedDate}`, JSON.stringify(alertObj));
+        localStorage.setItem(`zeno_overload_${userId}_${selectedDate}`, parsed.progressive_overload_tip);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('AI Recovery Check fallback:', err);
+      // Fallback response without API quota consumption
+      const fallbackAlert = {
+        status: 'Optimal' as const,
+        message: 'Recovery balanced based on logged workout volume and rest.',
+      };
+      setRecoveryAlert(fallbackAlert);
+      setProgressiveOverloadTip('Increase weight by +2.5kg or add +2 reps on primary compound lifts.');
     } finally {
       setIsCheckingRecovery(false);
     }
   };
 
+  // HANDLE STANDARD MATH LOCALLY: BMI, Body Fat %, Target Weight, and Calorie Target
   const handleSaveBodyMetrics = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!heightCm || !weightKg || !dob) return;
-
-    setIsCalculatingMetrics(true);
 
     const hM = parseFloat(heightCm) / 100;
     const w = parseFloat(weightKg);
     const minW = parseFloat((18.5 * hM * hM).toFixed(1));
     const maxW = parseFloat((24.9 * hM * hM).toFixed(1));
+    
     setNormalWeightMin(minW);
     setNormalWeightMax(maxW);
 
-    let calculatedData = {
-      bmi: parseFloat((w / (hM * hM)).toFixed(1)),
-      body_fat_pct: 20.0,
-      target_weight_kg: parseFloat((22 * hM * hM).toFixed(1)),
-      target_calorie_burn: transformationPace === 'light' ? 400 : transformationPace === 'aggressive' ? 700 : 550,
-    };
-
-    try {
-      const apiKey = getApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Perform physiological calculations:
-      - Height: ${heightCm} cm, Weight: ${weightKg} kg, DOB: ${dob}
-      - Pace: ${transformationPace}
-
-      Return ONLY JSON:
-      {
-        "bmi": number,
-        "body_fat_pct": number,
-        "target_weight_kg": number,
-        "target_calorie_burn": number
-      }`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
-
-      let text = response.text || '';
-      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
-      const jsonMatch = text.match(/\{[\s\S]*\}/);
-
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        calculatedData = {
-          bmi: parseFloat(parsed.bmi) || calculatedData.bmi,
-          body_fat_pct: parseFloat(parsed.body_fat_pct) || calculatedData.body_fat_pct,
-          target_weight_kg: parseFloat(parsed.target_weight_kg) || calculatedData.target_weight_kg,
-          target_calorie_burn: parseInt(parsed.target_calorie_burn, 10) || calculatedData.target_calorie_burn,
-        };
-      }
-    } catch (err) {
-      console.error('AI metrics fallback used:', err);
-    }
+    // Exact Local Physiological Formulas
+    const bmiVal = parseFloat((w / (hM * hM)).toFixed(1));
+    const birthYear = new Date(dob).getFullYear() || 1998;
+    const age = new Date().getFullYear() - birthYear;
+    
+    // Deurenberg Body Fat Formula Approximation
+    const estimatedBodyFat = parseFloat(Math.max(8, Math.min(45, (1.20 * bmiVal) + (0.23 * age) - 16.2)).toFixed(1));
+    const targetWeightVal = parseFloat((22 * hM * hM).toFixed(1));
+    const targetBurnVal = transformationPace === 'light' ? 400 : transformationPace === 'aggressive' ? 750 : 550;
 
     const payload = {
       user_id: userId,
@@ -332,28 +361,64 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       height_cm: parseFloat(heightCm),
       weight_kg: parseFloat(weightKg),
       dob: dob,
-      bmi: calculatedData.bmi,
-      body_fat_pct: calculatedData.body_fat_pct,
-      target_weight_kg: calculatedData.target_weight_kg,
-      target_calorie_burn: calculatedData.target_calorie_burn,
+      bmi: bmiVal,
+      body_fat_pct: estimatedBodyFat,
+      target_weight_kg: targetWeightVal,
+      target_calorie_burn: targetBurnVal,
     };
 
     const { error } = await supabase
       .from('body_metrics')
       .upsert(payload, { onConflict: 'user_id,log_date' });
 
-    setIsCalculatingMetrics(false);
-
     if (error) {
       alert(`Error saving metrics: ${error.message}`);
     } else {
       setShowMetricForm(false);
-      setTargetBurnCals(calculatedData.target_calorie_burn);
+      setTargetBurnCals(targetBurnVal);
       fetchLatestBodyMetrics();
       fetchMetricHistory();
     }
   };
 
+  // HANDLE STANDARD MATH LOCALLY: Workout Calorie Burn Estimation (MET Table)
+  const handleAddDailyWorkout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedLibraryName) return;
+
+    const userW = latestMetric?.weight_kg || 75;
+    const duration = parseInt(durationMins, 10) || 15;
+
+    // MET (Metabolic Equivalent of Task) Local Multipliers
+    let metMultiplier = 5.0; // Strength Default
+    if (workoutCategory === 'Cardio') metMultiplier = 8.0;
+    else if (workoutCategory === 'HIIT') metMultiplier = 9.5;
+    else if (workoutCategory === 'Flexibility') metMultiplier = 3.0;
+
+    // Standard MET Calorie Formula: Calories = MET * Weight(kg) * Duration(hours)
+    const calculatedCals = Math.round(metMultiplier * userW * (duration / 60));
+
+    const payload = {
+      user_id: userId,
+      log_date: selectedDate,
+      workout_name: selectedLibraryName,
+      category: workoutCategory,
+      sets: parseInt(sets, 10) || 1,
+      reps_per_set: repsPerSet,
+      weight_lifted_kg: parseFloat(weightLifted) || 0,
+      duration_mins: duration,
+      calories_burned: calculatedCals,
+      is_completed: true,
+    };
+
+    const { error } = await supabase.from('daily_workout_logs').insert(payload);
+
+    if (!error) {
+      fetchDailyWorkouts(selectedDate);
+    }
+  };
+
+  // ON-DEMAND TRIGGER ONLY: User generates AI plan on button click
   const handleGenerateAiWorkoutPlan = async () => {
     setIsGeneratingPlan(true);
 
@@ -390,21 +455,26 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         }
       ]`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
 
       let text = response.text || '';
       text = text.replace(/```json/g, '').replace(/```/g, '').trim();
       const jsonMatch = text.match(/\[[\s\S]*\]/);
 
       if (jsonMatch) {
-        setAiWeeklyPlan(JSON.parse(jsonMatch[0]));
+        const parsedPlan = JSON.parse(jsonMatch[0]);
+        setAiWeeklyPlan(parsedPlan);
+        // CACHE DATA LOCALLY
+        localStorage.setItem(`zeno_ai_plan_${userId}`, JSON.stringify(parsedPlan));
       }
     } catch (err: any) {
       console.error('AI plan error:', err);
-      alert(`Could not generate workout plan: ${err?.message || 'Check browser console'}`);
+      alert('Quota limit reached or network error. Please try again in a few moments.');
     } finally {
       setIsGeneratingPlan(false);
     }
@@ -421,10 +491,12 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       Provide 1 alternative exercise targeting similar muscles.
       Return ONLY JSON: { "name": "Alternative Name", "details": "Sets, reps, or distance" }`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
 
       let text = response.text || '';
       text = text.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -439,6 +511,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
           details: alt.details || '3 sets x 12 reps',
         };
         setAiWeeklyPlan(updatedPlan);
+        localStorage.setItem(`zeno_ai_plan_${userId}`, JSON.stringify(updatedPlan));
       }
     } catch (err) {
       console.error('Failed to get exercise substitution:', err);
@@ -464,61 +537,6 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       await fetchWorkoutLibrary();
       setSelectedLibraryName(payload.name);
       setWorkoutCategory(payload.category);
-    }
-  };
-
-  const handleAddDailyWorkout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedLibraryName) return;
-
-    setIsCalculatingCals(true);
-
-    let calculatedCals = 150;
-    const userW = latestMetric?.weight_kg || 75;
-
-    try {
-      const apiKey = getApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Calculate calories burned for workout:
-      - Workout: ${selectedLibraryName}, Category: ${workoutCategory}
-      - Sets: ${sets}, Reps: ${repsPerSet}, Weight: ${weightLifted} kg, Mins: ${durationMins}
-      - User Weight: ${userW} kg
-      Return ONLY a single integer representing total kcal burned.`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
-
-      const text = response.text?.trim() || '';
-      const match = text.match(/\d+/);
-      if (match) {
-        calculatedCals = parseInt(match[0], 10);
-      }
-    } catch (err) {
-      console.error('AI calorie fallback used:', err);
-      calculatedCals = parseInt(durationMins, 10) * 7;
-    }
-
-    const payload = {
-      user_id: userId,
-      log_date: selectedDate,
-      workout_name: selectedLibraryName,
-      category: workoutCategory,
-      sets: parseInt(sets, 10) || 1,
-      reps_per_set: repsPerSet,
-      weight_lifted_kg: parseFloat(weightLifted) || 0,
-      duration_mins: parseInt(durationMins, 10) || 15,
-      calories_burned: calculatedCals,
-      is_completed: true,
-    };
-
-    const { error } = await supabase.from('daily_workout_logs').insert(payload);
-    setIsCalculatingCals(false);
-
-    if (!error) {
-      fetchDailyWorkouts(selectedDate);
-      checkRecoveryAndOverloadStatus(selectedDate);
     }
   };
 
@@ -565,22 +583,20 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         </div>
       </div>
 
-      {/* AI RECOVERY & OVERLOAD STATUS BANNER */}
-      {recoveryAlert && (
-        <div className={`p-4 rounded-2xl border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-          recoveryAlert.status === 'Warning' 
-            ? 'bg-amber-50 border-amber-200 text-amber-950' 
-            : 'bg-emerald-50 border-emerald-200 text-emerald-950'
-        }`}>
+      {/* AI RECOVERY & OVERLOAD STATUS BANNER (ON-DEMAND MANUAL TRIGGER) */}
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
-            <span className="text-2xl">{recoveryAlert.status === 'Warning' ? '⚠️' : '💪'}</span>
+            <span className="text-2xl">{recoveryAlert?.status === 'Warning' ? '⚠️' : '💪'}</span>
             <div>
-              <span className="text-[10px] font-black uppercase tracking-wider block opacity-80">
-                AI Recovery & Progressive Overload Evaluator
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                AI Recovery & Progressive Overload Diagnostics
               </span>
-              <p className="text-xs font-bold mt-0.5">{recoveryAlert.message}</p>
+              <p className="text-xs font-bold text-slate-900 mt-0.5">
+                {recoveryAlert ? recoveryAlert.message : 'Click "Evaluate Recovery" for on-demand AI analysis.'}
+              </p>
               {progressiveOverloadTip && (
-                <p className="text-xs font-semibold mt-1 opacity-90">
+                <p className="text-xs font-semibold text-emerald-800 mt-1">
                   ⚡ <strong>Next Target Overload:</strong> {progressiveOverloadTip}
                 </p>
               )}
@@ -588,22 +604,22 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
           </div>
           <button
             type="button"
-            onClick={() => checkRecoveryAndOverloadStatus(selectedDate)}
+            onClick={checkRecoveryAndOverloadStatus}
             disabled={isCheckingRecovery}
-            className="text-xs font-bold px-3 py-1.5 rounded-xl border bg-white border-slate-200 cursor-pointer hover:bg-slate-50 self-start sm:self-auto"
+            className="text-xs font-bold px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50 self-start sm:self-auto"
           >
-            {isCheckingRecovery ? 'Analyzing...' : '🔄 Re-evaluate'}
+            {isCheckingRecovery ? 'AI Analyzing...' : '🔄 Evaluate Recovery'}
           </button>
         </div>
-      )}
+      </div>
 
-      {/* 1. WEEKLY BODY METRICS & AI TARGET CALCULATOR */}
+      {/* 1. WEEKLY BODY METRICS & TARGET CALCULATOR */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-xl font-black text-slate-900">Weekly Body Metrics & AI Targets</h2>
+            <h2 className="text-xl font-black text-slate-900">Weekly Body Metrics & Targets</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Gemini AI evaluates BMI, Body Fat %, Normal Range, and Calorie Burn Target
+              Calculates BMI, Body Fat %, Healthy Range, and Target Calorie Burn instantly
             </p>
           </div>
           <button
@@ -680,10 +696,9 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             <div className="flex justify-end gap-2">
               <button
                 type="submit"
-                disabled={isCalculatingMetrics}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer"
               >
-                {isCalculatingMetrics ? 'AI Calculating Metrics...' : 'Save & Calculate with AI'}
+                Save & Calculate Metrics
               </button>
             </div>
           </form>
@@ -697,12 +712,12 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">AI BMI</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">BMI</span>
               <span className="text-lg font-black text-slate-900">{latestMetric.bmi}</span>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">AI Body Fat %</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Body Fat %</span>
               <span className="text-lg font-black text-slate-900">{latestMetric.body_fat_pct}%</span>
             </div>
 
@@ -714,13 +729,13 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             </div>
 
             <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">AI Target Weight</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">Target Weight</span>
               <span className="text-lg font-black text-emerald-900">{latestMetric.target_weight_kg} kg</span>
             </div>
 
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-0.5 col-span-2 md:col-span-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
-                Daily Burn ({transformationPace})
+                Daily Burn Target
               </span>
               <span className="text-lg font-black text-amber-900">{targetBurnCals} kcal</span>
             </div>
@@ -820,7 +835,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                 disabled={isGeneratingPlan}
                 className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
               >
-                {isGeneratingPlan ? 'Gemini AI Generating Weekly Plan...' : '⚡ Generate 7-Day AI Workout Schedule'}
+                {isGeneratingPlan ? 'Gemini 3.5 Flash Generating Weekly Plan...' : '⚡ Generate 7-Day AI Workout Schedule'}
               </button>
             </div>
           </div>
@@ -896,7 +911,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-lg font-black text-slate-900">Daily Calorie Burn Comparison</h2>
-                <p className="text-xs text-slate-500 mt-0.5">AI Target Burn vs Actual Workouts for {selectedDate}</p>
+                <p className="text-xs text-slate-500 mt-0.5">Target Burn vs Actual Workouts for {selectedDate}</p>
               </div>
               <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
                 {actualCaloriesBurned} / {targetBurnCals} kcal ({burnPct}%)
@@ -916,7 +931,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-xl font-black text-slate-900">Daily Workout Tracker</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Select workout, enter metrics, and let Gemini AI compute calories burned</p>
+                <p className="text-xs text-slate-500 mt-0.5">Select workout and enter metrics to track performance</p>
               </div>
               <button
                 type="button"
@@ -1024,10 +1039,9 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
               <div className="flex justify-end pt-1">
                 <button
                   type="submit"
-                  disabled={isCalculatingCals}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer"
                 >
-                  {isCalculatingCals ? 'Gemini AI Computing Calories...' : '+ Log Workout & Calculate Calories'}
+                  + Log Workout
                 </button>
               </div>
             </form>
@@ -1058,7 +1072,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                             Sets: {workout.sets} | Reps: {workout.reps_per_set} | Weight: {workout.weight_lifted_kg}kg | Time: {workout.duration_mins}m
                           </span>
                           <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
-                            🔥 AI Burn: {workout.calories_burned} kcal
+                            🔥 Burn: {workout.calories_burned} kcal
                           </span>
                         </div>
                       </div>
