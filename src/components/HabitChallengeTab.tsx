@@ -13,11 +13,19 @@ interface HabitItem {
   is_completed_today?: boolean;
 }
 
-const DAILY_QUOTES = [
-  { quote: "Discipline is choosing between what you want now and what you want most.", author: "Abraham Lincoln", philosophy: "Stoic Prioritization" },
-  { quote: "We are what we repeatedly do. Excellence, then, is not an act, but a habit.", author: "Aristotle", philosophy: "Identity Formation" },
-  { quote: "You do not rise to the level of your goals. You fall to the level of your systems.", author: "James Clear", philosophy: "Atomic Systems" },
-  { quote: "Small disciplines repeated with consistency every day lead to great achievements.", author: "John C. Maxwell", philosophy: "Compounding Growth" },
+const DAILY_AFFIRMATIONS = [
+  { quote: "I am relentless in the pursuit of my vision. Obstacles are merely fuel for my discipline.", category: "Unstoppable Drive" },
+  { quote: "Consistency in small daily execution compounds into life-altering transformation.", category: "Compound Growth" },
+  { quote: "My focus is protected, my mind is clear, and my standards are non-negotiable.", category: "Mental Mastery" },
+  { quote: "I do not wait for motivation. I cultivate momentum through decisive daily action.", category: "Action Orientation" },
+  { quote: "Every habit executed today is a vote for the master craftsman I am becoming.", category: "Identity Reinforcement" },
+  { quote: "I control my effort, my reactions, and my persistence. Victory is inevitable.", category: "Stoic Sovereignty" },
+  { quote: "Discipline is freedom. By conquering my schedule, I conquer my destiny.", category: "Self-Mastery" },
+  { quote: "High performance is not an accident—it is the result of focused intention and daily habit.", category: "Excellence Engine" },
+  { quote: "I show up with intensity, focus with clarity, and finish what I start.", category: "Relentless Execution" },
+  { quote: "My habits define my trajectory. Today, I build a foundation of absolute excellence.", category: "Trajectory Control" },
+  { quote: "I thrive in challenge and honor my non-negotiables without standard excuses.", category: "Zero Compromise" },
+  { quote: "One focused hour beats ten unfocused hours. Today, I enter deep execution.", category: "Deep Focus" }
 ];
 
 const EMOJI_PALETTE = [
@@ -58,14 +66,72 @@ const formatTo12Hour = (time24?: string): string => {
   return `${String(h).padStart(2, '0')}:${mStr} ${ampm}`;
 };
 
-export function HabitChallengeTab({ userId, displayName }: { userId: string; displayName?: string }) {
+const getDailyAffirmationForDate = (dateStr: string) => {
+  let hash = 0;
+  for (let i = 0; i < dateStr.length; i++) {
+    hash = dateStr.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  const index = Math.abs(hash) % DAILY_AFFIRMATIONS.length;
+  return DAILY_AFFIRMATIONS[index];
+};
+
+// Universal Progress Milestone Tier Evaluator (Used for Habits & 16-Hr Productivity Engine)
+const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
+  if (targetMins <= 0) return { label: 'Unassigned', style: 'text-slate-500', barColor: 'bg-slate-300', badgeStyle: 'bg-slate-100 text-slate-700 border-slate-200', pct: 0 };
+  const pct = Math.min(100, Math.round((loggedMins / targetMins) * 100));
+
+  if (pct >= 100) {
+    return {
+      label: '🏆 Apex Mastery',
+      style: 'text-emerald-800 font-black',
+      barColor: 'bg-emerald-600',
+      badgeStyle: 'bg-emerald-100 text-emerald-900 border-emerald-300 font-black',
+      pct,
+    };
+  } else if (pct >= 67) {
+    return {
+      label: '🚀 Peak Velocity',
+      style: 'text-indigo-800 font-bold',
+      barColor: 'bg-indigo-600',
+      badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300 font-bold',
+      pct,
+    };
+  } else if (pct >= 34) {
+    return {
+      label: '🔥 Deep Flow Mode',
+      style: 'text-amber-800 font-bold',
+      barColor: 'bg-amber-500',
+      badgeStyle: 'bg-amber-100 text-amber-900 border-amber-300 font-bold',
+      pct,
+    };
+  } else if (pct > 0) {
+    return {
+      label: '⚡ Spark Activated',
+      style: 'text-sky-800 font-bold',
+      barColor: 'bg-sky-500',
+      badgeStyle: 'bg-sky-100 text-sky-900 border-sky-300 font-bold',
+      pct,
+    };
+  } else {
+    return {
+      label: '🌱 Seed Phase',
+      style: 'text-slate-500 font-semibold',
+      barColor: 'bg-slate-300',
+      badgeStyle: 'bg-slate-100 text-slate-600 border-slate-200',
+      pct: 0,
+    };
+  }
+};
+
+export function HabitChallengeTab({ userId }: { userId: string; displayName?: string }) {
   const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
 
-  // Sleep & Screen Log State
+  // Sleep, Screen & Journal Log State
   const [sleepHours, setSleepHours] = useState<string>('');
   const [screenTimeHours, setScreenTimeHours] = useState<string>('');
+  const [journalNote, setJournalNote] = useState<string>('');
   const [isLogSaved, setIsLogSaved] = useState<boolean>(false);
   const [isEditingLog, setIsEditingLog] = useState<boolean>(false);
 
@@ -104,10 +170,7 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
     );
   };
 
-  const dayOfYear = Math.floor(
-    (Date.now() - new Date(new Date().getFullYear(), 0, 0).getTime()) / (1000 * 60 * 60 * 24)
-  );
-  const todaysQuote = DAILY_QUOTES[dayOfYear % DAILY_QUOTES.length];
+  const todaysAffirmation = getDailyAffirmationForDate(selectedDate);
 
   useEffect(() => {
     fetchDailyLogForDate(selectedDate);
@@ -133,13 +196,17 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
       .eq('log_date', dateStr)
       .maybeSingle();
 
-    if (data && (data.sleep_hours > 0 || data.screen_time_hours > 0)) {
-      setSleepHours(String(data.sleep_hours));
-      setScreenTimeHours(String(data.screen_time_hours));
-      setIsLogSaved(true);
+    if (data) {
+      setSleepHours(data.sleep_hours ? String(data.sleep_hours) : '');
+      setScreenTimeHours(data.screen_time_hours ? String(data.screen_time_hours) : '');
+      setJournalNote(data.journal_note || '');
+      setIsLogSaved(
+        (data.sleep_hours > 0 || data.screen_time_hours > 0 || (data.journal_note && data.journal_note.trim().length > 0))
+      );
     } else {
       setSleepHours('');
       setScreenTimeHours('');
+      setJournalNote('');
       setIsLogSaved(false);
     }
   };
@@ -190,11 +257,9 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
     setHabits(sortHabits(mergedHabits));
   };
 
-  // ON-DEMAND AI TRIGGER WITH LOCAL STORAGE CACHING
   const runAiHabitDiagnostics = async (habit: HabitItem) => {
     if (!habit.id) return;
 
-    // Check Local Storage Cache first to save API Quota
     const cachedDiag = localStorage.getItem(`zeno_micro_strategy_${habit.id}`);
     if (cachedDiag) {
       setAiHabitDiagnostics(cachedDiag);
@@ -252,6 +317,7 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
       log_date: selectedDate,
       sleep_hours: sleepHours === '' ? 0 : parseFloat(sleepHours),
       screen_time_hours: screenTimeHours === '' ? 0 : parseFloat(screenTimeHours),
+      journal_note: journalNote.trim(),
     };
 
     const { error } = await supabase
@@ -261,6 +327,8 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
     if (!error) {
       setIsLogSaved(true);
       setIsEditingLog(false);
+    } else {
+      alert(`Error saving daily log: ${error.message}`);
     }
   };
 
@@ -363,26 +431,12 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
     return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
+  // 16-HOUR PRODUCTIVITY ENGINE CALCULATIONS
   const totalFocusedMinsLogged = habits.reduce((acc, h) => acc + (h.logged_duration_mins || 0), 0);
   const totalFocusedHoursLogged = parseFloat((totalFocusedMinsLogged / 60).toFixed(1));
-  const efficiencyPct = Math.min(Math.round((totalFocusedHoursLogged / 16) * 100), 100);
 
-  let focusRank = {
-    label: 'Low Focus',
-    style: 'bg-amber-100 text-amber-800 border-amber-300',
-  };
-
-  if (totalFocusedHoursLogged >= 12) {
-    focusRank = {
-      label: 'High Focus',
-      style: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-    };
-  } else if (totalFocusedHoursLogged >= 6) {
-    focusRank = {
-      label: 'Medium Focus',
-      style: 'bg-blue-100 text-blue-800 border-blue-300',
-    };
-  }
+  // APPLY SAME MILESTONE TIERS TO THE 16-HOUR PRODUCTIVITY ENGINE (16 Hours = 960 Minutes Target)
+  const engineTier = getProgressMilestoneTier(totalFocusedMinsLogged, 16 * 60);
 
   const timeSlotHabits = habits.filter((h) => h.habit_type === 'time_focused');
   const markCompletedHabits = habits.filter((h) => h.habit_type === 'checkbox');
@@ -390,20 +444,22 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
   return (
     <div className="space-y-6">
       
-      {/* MOTIVATIONAL GREETING HEADER */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <h2 className="text-2xl font-black text-slate-900">
-          Zero Excuses, <span className="text-emerald-700">{displayName || 'Champion'}</span> 🛡️
-        </h2>
-        
-        <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-emerald-900">
-          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block mb-0.5">
-            ✨ Positive Affirmation of the Day
+      {/* TOP DYNAMIC DAILY AFFIRMATION BANNER */}
+      <div className="p-5 bg-linear-to-r from-slate-900 via-emerald-950 to-slate-900 rounded-2xl text-white shadow-md space-y-2.5">
+        <div className="flex items-center justify-between border-b border-emerald-800/60 pb-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xl">✨</span>
+            <span className="text-xs font-black uppercase tracking-widest text-emerald-400">
+              Daily Mindset Affirmation — {todaysAffirmation.category}
+            </span>
+          </div>
+          <span className="text-[10px] font-bold text-slate-300 bg-white/10 px-2.5 py-0.5 rounded-lg border border-white/10">
+            📅 {selectedDate}
           </span>
-          <p className="text-xs font-semibold italic">
-            "I am disciplined, resilient, and focused. Every action I execute today moves me closer to total mastery."
-          </p>
         </div>
+        <p className="text-sm sm:text-base font-bold italic leading-relaxed text-slate-100">
+          "{todaysAffirmation.quote}"
+        </p>
       </div>
 
       {/* GLOBAL DATE SELECTOR */}
@@ -425,11 +481,11 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
         </div>
       </div>
 
-      {/* SLEEP & SCREEN TIME LOG */}
+      {/* SLEEP, SCREEN TIME & DAILY JOURNAL LOG */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-xl font-black text-slate-900">Sleep & Screen Time Log</h2>
+            <h2 className="text-xl font-black text-slate-900">Daily Log & Reflection Journal</h2>
             <p className="text-xs text-slate-500 mt-0.5">Recording entries for: <strong className="text-slate-800">{selectedDate}</strong></p>
           </div>
 
@@ -441,25 +497,38 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
         </div>
 
         {isLogSaved && !isEditingLog ? (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
-            <div className="grid grid-cols-2 gap-8">
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
-                <span className="text-lg font-black text-slate-900">{sleepHours || '0'} hrs</span>
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="grid grid-cols-2 gap-8">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
+                  <span className="text-lg font-black text-slate-900">{sleepHours || '0'} hrs</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
+                  <span className="text-lg font-black text-slate-900">{screenTimeHours || '0'} hrs</span>
+                </div>
               </div>
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
-                <span className="text-lg font-black text-slate-900">{screenTimeHours || '0'} hrs</span>
-              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsEditingLog(true)}
+                className="px-3.5 py-1.5 bg-white border border-slate-300 hover:border-slate-400 text-slate-800 text-xs font-bold rounded-xl cursor-pointer transition-all"
+              >
+                Edit Log & Journal
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsEditingLog(true)}
-              className="px-3.5 py-1.5 bg-white border border-slate-300 hover:border-slate-400 text-slate-800 text-xs font-bold rounded-xl cursor-pointer transition-all"
-            >
-              Edit Log
-            </button>
+            {journalNote && (
+              <div className="pt-2 border-t border-slate-200/80">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                  ✍️ Daily Comments & Journal Note
+                </span>
+                <p className="text-xs font-medium text-slate-800 whitespace-pre-wrap leading-relaxed bg-white p-3 rounded-xl border border-slate-200">
+                  {journalNote}
+                </p>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -497,6 +566,26 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
               💡 <strong>Health Targets:</strong> Sleep 7.0–9.0 hrs/night for neuro recovery; keep non-work screen time &lt; 2.0–3.0 hrs/day.
             </div>
 
+            {/* REQUIREMENT: 10,000 CHARACTER DAILY JOURNAL & COMMENT FIELD */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  ✍️ Daily Reflection & Comments (Max 10,000 Chars)
+                </label>
+                <span className={`text-[10px] font-bold ${journalNote.length > 9500 ? 'text-rose-600' : 'text-slate-400'}`}>
+                  {journalNote.length} / 10,000
+                </span>
+              </div>
+              <textarea
+                rows={4}
+                maxLength={10000}
+                placeholder="Log daily wins, obstacles encountered, mindset state, or key takeaways for today..."
+                value={journalNote}
+                onChange={(e) => setJournalNote(e.target.value)}
+                className="w-full p-3.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600 leading-relaxed resize-y"
+              />
+            </div>
+
             <div className="flex justify-end gap-2 pt-1">
               {isEditingLog && (
                 <button
@@ -512,50 +601,58 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
                 onClick={saveDailyLog}
                 className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
               >
-                {isEditingLog ? 'Update Log' : `Save Log for ${selectedDate}`}
+                {isEditingLog ? 'Update Daily Log & Journal' : `Save Log for ${selectedDate}`}
               </button>
             </div>
           </div>
         )}
       </div>
 
-      {/* 16-HOUR PRODUCTIVITY ENGINE */}
+      {/* 16-HOUR PRODUCTIVITY ENGINE USING SAME MILESTONE TIERS */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-lg font-black text-slate-900">16-Hour Productivity Engine</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Tracking daily focused hours against peak 16-hour target.</p>
+            <p className="text-xs text-slate-500 mt-0.5">Overall daily focus progression measured against peak 16.0-hour window.</p>
           </div>
           <div className="flex items-center gap-2">
-            <span className={`text-xs font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border ${focusRank.style}`}>
-              {focusRank.label}
+            <span className={`text-xs font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border ${engineTier.badgeStyle}`}>
+              {engineTier.label}
             </span>
             <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
-              {totalFocusedHoursLogged} / 16.0 hrs ({efficiencyPct}%)
+              {totalFocusedHoursLogged} / 16.0 hrs ({engineTier.pct}%)
             </span>
           </div>
         </div>
 
+        {/* 16-Hour Progress Bar matching the Milestone Tier Color */}
         <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
           <div
-            className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
-            style={{ width: `${efficiencyPct}%` }}
+            className={`h-full transition-all duration-500 rounded-full ${engineTier.barColor}`}
+            style={{ width: `${engineTier.pct}%` }}
           />
         </div>
 
+        {/* Unified Milestone Progression Key */}
         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
           <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
-            📌 Focus Level Benchmarks & Thresholds
+            📌 Focus Milestone Progression Framework
           </span>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-bold">
-            <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
-              🔴 Low Focus: &lt; 6.0 Hours / day
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-bold text-center">
+            <div className="p-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-600">
+              🌱 Seed Phase (0%)
             </div>
-            <div className="p-2 bg-blue-50 border border-blue-200 rounded-lg text-blue-900">
-              🟡 Medium Focus: 6.0 – 11.9 Hours / day
+            <div className="p-1.5 bg-sky-50 border border-sky-200 rounded-lg text-sky-900">
+              ⚡ Spark (1-33%)
             </div>
-            <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900">
-              🟢 High Focus: 12.0 – 16.0+ Hours / day
+            <div className="p-1.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+              🔥 Deep Flow (34-66%)
+            </div>
+            <div className="p-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900">
+              🚀 Velocity (67-99%)
+            </div>
+            <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 col-span-2 sm:col-span-1">
+              🏆 Apex (100%+)
             </div>
           </div>
         </div>
@@ -593,14 +690,6 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
           </div>
         )}
 
-        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-900">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
-            ⚡ Mindset Shift — {todaysQuote.philosophy}
-          </span>
-          <p className="text-sm font-semibold italic">"{todaysQuote.quote}"</p>
-          <p className="text-xs font-bold text-slate-600 mt-1 text-right">— {todaysQuote.author}</p>
-        </div>
-
         {/* TIME SLOT NON-NEGOTIABLES */}
         <div className="space-y-3">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
@@ -618,8 +707,9 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
               {timeSlotHabits.map((habit) => {
                 const target = habit.target_duration_mins || 0;
                 const logged = habit.logged_duration_mins || 0;
-                const pct = target > 0 ? Math.min(100, Math.round((logged / target) * 100)) : 0;
-                const isHalfCompleted = target > 0 && logged > 0 && logged < target;
+                
+                // RESOLVE HABIT PROGRESS TIER
+                const tier = getProgressMilestoneTier(logged, target);
 
                 return (
                   <div
@@ -725,20 +815,20 @@ export function HabitChallengeTab({ userId, displayName }: { userId: string; dis
                       </div>
                     </div>
 
+                    {/* INTERACTIVE MILESTONE PROGRESSION DISPLAY */}
                     {target > 0 && (
-                      <div className="space-y-1 pt-1 border-t border-slate-200/60">
-                        <div className="flex items-center justify-between text-[11px] font-bold">
-                          <span className={`${isHalfCompleted ? 'text-amber-800' : pct >= 100 ? 'text-emerald-800' : 'text-slate-500'}`}>
-                            {pct >= 100 ? 'Target Reached ✓' : isHalfCompleted ? `⏳ In Progress: ${logged} / ${target} mins (${pct}%)` : 'Not Started'}
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200/60">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className={tier.style}>
+                            {tier.label}
                           </span>
-                          <span className="text-slate-600">{pct}% Completed</span>
+                          <span className="font-bold text-slate-600">{tier.pct}% Complete</span>
                         </div>
+
                         <div className="w-full bg-slate-200/80 rounded-full h-2 overflow-hidden">
                           <div
-                            className={`h-full transition-all duration-500 rounded-full ${
-                              pct >= 100 ? 'bg-emerald-600' : pct >= 50 ? 'bg-amber-500' : 'bg-sky-500'
-                            }`}
-                            style={{ width: `${pct}%` }}
+                            className={`h-full transition-all duration-500 rounded-full ${tier.barColor}`}
+                            style={{ width: `${tier.pct}%` }}
                           />
                         </div>
                       </div>
