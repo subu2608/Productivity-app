@@ -75,14 +75,23 @@ const getDailyAffirmationForDate = (dateStr: string) => {
   return DAILY_AFFIRMATIONS[index];
 };
 
-// Universal Progress Milestone Tier Evaluator (Used for Habits & 16-Hr Productivity Engine)
+// Universal Progress Milestone Tier Evaluator (>100% OVERDRIVE TIER SUPPORT)
 const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
   if (targetMins <= 0) return { label: 'Unassigned', style: 'text-slate-500', barColor: 'bg-slate-300', badgeStyle: 'bg-slate-100 text-slate-700 border-slate-200', pct: 0 };
-  const pct = Math.min(100, Math.round((loggedMins / targetMins) * 100));
+  
+  const pct = Math.round((loggedMins / targetMins) * 100);
 
-  if (pct >= 100) {
+  if (pct > 100) {
     return {
-      label: '🏆 Apex Mastery',
+      label: `💥 Overdrive Execution (${pct}%)`,
+      style: 'text-purple-900 font-black',
+      barColor: 'bg-gradient-to-r from-emerald-500 via-indigo-600 to-purple-600 animate-pulse',
+      badgeStyle: 'bg-purple-100 text-purple-950 border-purple-300 font-black ring-1 ring-purple-400',
+      pct,
+    };
+  } else if (pct === 100) {
+    return {
+      label: '🏆 Apex Mastery (100% Target Met)',
       style: 'text-emerald-800 font-black',
       barColor: 'bg-emerald-600',
       badgeStyle: 'bg-emerald-100 text-emerald-900 border-emerald-300 font-black',
@@ -90,7 +99,7 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
     };
   } else if (pct >= 67) {
     return {
-      label: '🚀 Peak Velocity',
+      label: `🚀 Peak Velocity (${loggedMins}/${targetMins} mins)`,
       style: 'text-indigo-800 font-bold',
       barColor: 'bg-indigo-600',
       badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300 font-bold',
@@ -98,7 +107,7 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
     };
   } else if (pct >= 34) {
     return {
-      label: '🔥 Deep Flow Mode',
+      label: `🔥 Deep Flow Mode (${loggedMins}/${targetMins} mins)`,
       style: 'text-amber-800 font-bold',
       barColor: 'bg-amber-500',
       badgeStyle: 'bg-amber-100 text-amber-900 border-amber-300 font-bold',
@@ -106,7 +115,7 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
     };
   } else if (pct > 0) {
     return {
-      label: '⚡ Spark Activated',
+      label: `⚡ Spark Activated (${loggedMins}/${targetMins} mins)`,
       style: 'text-sky-800 font-bold',
       barColor: 'bg-sky-500',
       badgeStyle: 'bg-sky-100 text-sky-900 border-sky-300 font-bold',
@@ -114,7 +123,7 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
     };
   } else {
     return {
-      label: '🌱 Seed Phase',
+      label: '🌱 Seed Phase (Pending Execution)',
       style: 'text-slate-500 font-semibold',
       barColor: 'bg-slate-300',
       badgeStyle: 'bg-slate-100 text-slate-600 border-slate-200',
@@ -140,9 +149,9 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingHabit, setEditingHabit] = useState<HabitItem | null>(null);
 
-  // Interactive Time Logging Popover State
-  const [editingLogMinsHabit, setEditingLogMinsHabit] = useState<HabitItem | null>(null);
-  const [logMinsInputValue, setLogMinsInputValue] = useState<string>('');
+  // Dedicated Centralized Logger Box State
+  const [selectedHabitForLogger, setSelectedHabitForLogger] = useState<string>('');
+  const [manualMinsLoggerInput, setManualMinsLoggerInput] = useState<string>('');
 
   // AI Diagnostics State with Local Caching
   const [aiHabitDiagnostics, setAiHabitDiagnostics] = useState<string | null>(null);
@@ -157,7 +166,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   const [targetDurationMins, setTargetDurationMins] = useState<string>('');
 
   // Stopwatch State
-  const [activeTimerHabitId, setActiveTimerHabitId] = useState<string | null>(null);
   const [timerSeconds, setTimerSeconds] = useState<number>(0);
   const [isTimerRunning, setIsTimerRunning] = useState<boolean>(false);
 
@@ -254,7 +262,13 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
       };
     });
 
-    setHabits(sortHabits(mergedHabits));
+    const sorted = sortHabits(mergedHabits);
+    setHabits(sorted);
+
+    const timeSlots = sorted.filter((h) => h.habit_type === 'time_focused');
+    if (timeSlots.length > 0 && !selectedHabitForLogger) {
+      setSelectedHabitForLogger(timeSlots[0].id || '');
+    }
   };
 
   const runAiHabitDiagnostics = async (habit: HabitItem) => {
@@ -291,23 +305,69 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     }
   };
 
-  const handleSaveLoggedMinsPopover = async (overrideVal?: number) => {
-    if (!editingLogMinsHabit?.id) return;
+  // Centralized Manual Logging Handler
+  const handleSaveLoggerManualMins = async () => {
+    const habit = habits.find((h) => h.id === selectedHabitForLogger);
+    if (!habit || !habit.id) return;
 
-    const newTotal = overrideVal !== undefined ? overrideVal : (parseInt(logMinsInputValue, 10) || 0);
-    const target = editingLogMinsHabit.target_duration_mins || 0;
+    const addedMins = parseInt(manualMinsLoggerInput, 10);
+    if (isNaN(addedMins) || addedMins <= 0) return;
+
+    const newTotal = (habit.logged_duration_mins || 0) + addedMins;
+    const target = habit.target_duration_mins || 0;
     const isNowCompleted = target > 0 ? newTotal >= target : newTotal > 0;
 
     const payload = {
       user_id: userId,
-      habit_id: editingLogMinsHabit.id,
+      habit_id: habit.id,
       log_date: selectedDate,
       logged_duration_mins: newTotal,
       is_completed: isNowCompleted,
     };
 
     await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
-    setEditingLogMinsHabit(null);
+    setManualMinsLoggerInput('');
+    fetchHabitsForDate(selectedDate);
+  };
+
+  // Centralized Timer Save Handler
+  const handleSaveLoggerTimer = async () => {
+    const habit = habits.find((h) => h.id === selectedHabitForLogger);
+    if (!habit || !habit.id) return;
+
+    const additionalMins = Math.round(timerSeconds / 60) || 1;
+    const newTotal = (habit.logged_duration_mins || 0) + additionalMins;
+    const target = habit.target_duration_mins || 0;
+    const isNowCompleted = target > 0 ? newTotal >= target : true;
+
+    const payload = {
+      user_id: userId,
+      habit_id: habit.id,
+      log_date: selectedDate,
+      logged_duration_mins: newTotal,
+      is_completed: isNowCompleted,
+    };
+
+    await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
+    setIsTimerRunning(false);
+    setTimerSeconds(0);
+    fetchHabitsForDate(selectedDate);
+  };
+
+  // Centralized Logged Minutes Reset Handler
+  const handleResetLoggerMins = async () => {
+    const habit = habits.find((h) => h.id === selectedHabitForLogger);
+    if (!habit || !habit.id) return;
+
+    const payload = {
+      user_id: userId,
+      habit_id: habit.id,
+      log_date: selectedDate,
+      logged_duration_mins: 0,
+      is_completed: false,
+    };
+
+    await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
     fetchHabitsForDate(selectedDate);
   };
 
@@ -376,11 +436,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     setShowAddModal(true);
   };
 
-  const openLogMinsPopover = (habit: HabitItem) => {
-    setEditingLogMinsHabit(habit);
-    setLogMinsInputValue(String(habit.logged_duration_mins || 0));
-  };
-
   const handleDeleteHabit = async (id: string) => {
     await supabase.from('habits').delete().eq('id', id);
     fetchHabitsForDate(selectedDate);
@@ -402,28 +457,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     fetchHabitsForDate(selectedDate);
   };
 
-  const stopAndSaveTimer = async (habit: HabitItem) => {
-    if (!habit.id) return;
-    const additionalMins = Math.round(timerSeconds / 60) || 1;
-    const newTotal = (habit.logged_duration_mins || 0) + additionalMins;
-    const target = habit.target_duration_mins || 0;
-    const isNowCompleted = target > 0 ? newTotal >= target : true;
-
-    const payload = {
-      user_id: userId,
-      habit_id: habit.id,
-      log_date: selectedDate,
-      logged_duration_mins: newTotal,
-      is_completed: isNowCompleted,
-    };
-
-    await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
-    setActiveTimerHabitId(null);
-    setIsTimerRunning(false);
-    setTimerSeconds(0);
-    fetchHabitsForDate(selectedDate);
-  };
-
   const formatTimer = (secs: number) => {
     const h = Math.floor(secs / 3600);
     const m = Math.floor((secs % 3600) / 60);
@@ -434,8 +467,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   // 16-HOUR PRODUCTIVITY ENGINE CALCULATIONS
   const totalFocusedMinsLogged = habits.reduce((acc, h) => acc + (h.logged_duration_mins || 0), 0);
   const totalFocusedHoursLogged = parseFloat((totalFocusedMinsLogged / 60).toFixed(1));
-
-  // APPLY SAME MILESTONE TIERS TO THE 16-HOUR PRODUCTIVITY ENGINE (16 Hours = 960 Minutes Target)
   const engineTier = getProgressMilestoneTier(totalFocusedMinsLogged, 16 * 60);
 
   const timeSlotHabits = habits.filter((h) => h.habit_type === 'time_focused');
@@ -444,20 +475,20 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   return (
     <div className="space-y-6">
       
-      {/* TOP DYNAMIC DAILY AFFIRMATION BANNER */}
-      <div className="p-5 bg-linear-to-r from-slate-900 via-emerald-950 to-slate-900 rounded-2xl text-white shadow-md space-y-2.5">
-        <div className="flex items-center justify-between border-b border-emerald-800/60 pb-2">
+      {/* REDESIGNED CLEAN WHITE/SLATE DAILY MINDSET AFFIRMATION CARD */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
           <div className="flex items-center gap-2">
             <span className="text-xl">✨</span>
-            <span className="text-xs font-black uppercase tracking-widest text-emerald-400">
+            <span className="text-xs font-black uppercase tracking-wider text-emerald-700">
               Daily Mindset Affirmation — {todaysAffirmation.category}
             </span>
           </div>
-          <span className="text-[10px] font-bold text-slate-300 bg-white/10 px-2.5 py-0.5 rounded-lg border border-white/10">
+          <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
             📅 {selectedDate}
           </span>
         </div>
-        <p className="text-sm sm:text-base font-bold italic leading-relaxed text-slate-100">
+        <p className="text-sm sm:text-base font-bold italic text-slate-800 leading-relaxed">
           "{todaysAffirmation.quote}"
         </p>
       </div>
@@ -481,134 +512,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
         </div>
       </div>
 
-      {/* SLEEP, SCREEN TIME & DAILY JOURNAL LOG */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-xl font-black text-slate-900">Daily Log & Reflection Journal</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Recording entries for: <strong className="text-slate-800">{selectedDate}</strong></p>
-          </div>
-
-          {isLogSaved && !isEditingLog && (
-            <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 flex items-center gap-1">
-              ✓ Logged for {selectedDate}
-            </span>
-          )}
-        </div>
-
-        {isLogSaved && !isEditingLog ? (
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="grid grid-cols-2 gap-8">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
-                  <span className="text-lg font-black text-slate-900">{sleepHours || '0'} hrs</span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
-                  <span className="text-lg font-black text-slate-900">{screenTimeHours || '0'} hrs</span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsEditingLog(true)}
-                className="px-3.5 py-1.5 bg-white border border-slate-300 hover:border-slate-400 text-slate-800 text-xs font-bold rounded-xl cursor-pointer transition-all"
-              >
-                Edit Log & Journal
-              </button>
-            </div>
-
-            {journalNote && (
-              <div className="pt-2 border-t border-slate-200/80">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                  ✍️ Daily Comments & Journal Note
-                </span>
-                <p className="text-xs font-medium text-slate-800 whitespace-pre-wrap leading-relaxed bg-white p-3 rounded-xl border border-slate-200">
-                  {journalNote}
-                </p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Sleep Duration (Hours)
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  placeholder="e.g. 7.5"
-                  value={sleepHours}
-                  onChange={(e) => setSleepHours(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Screen Time (Hours)
-                </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  placeholder="e.g. 4.0"
-                  value={screenTimeHours}
-                  onChange={(e) => setScreenTimeHours(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-                />
-              </div>
-            </div>
-
-            <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl text-xs text-blue-900 font-semibold">
-              💡 <strong>Health Targets:</strong> Sleep 7.0–9.0 hrs/night for neuro recovery; keep non-work screen time &lt; 2.0–3.0 hrs/day.
-            </div>
-
-            {/* REQUIREMENT: 10,000 CHARACTER DAILY JOURNAL & COMMENT FIELD */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
-                  ✍️ Daily Reflection & Comments (Max 10,000 Chars)
-                </label>
-                <span className={`text-[10px] font-bold ${journalNote.length > 9500 ? 'text-rose-600' : 'text-slate-400'}`}>
-                  {journalNote.length} / 10,000
-                </span>
-              </div>
-              <textarea
-                rows={4}
-                maxLength={10000}
-                placeholder="Log daily wins, obstacles encountered, mindset state, or key takeaways for today..."
-                value={journalNote}
-                onChange={(e) => setJournalNote(e.target.value)}
-                className="w-full p-3.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600 leading-relaxed resize-y"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              {isEditingLog && (
-                <button
-                  type="button"
-                  onClick={() => setIsEditingLog(false)}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
-                >
-                  Cancel
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={saveDailyLog}
-                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
-              >
-                {isEditingLog ? 'Update Daily Log & Journal' : `Save Log for ${selectedDate}`}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 16-HOUR PRODUCTIVITY ENGINE USING SAME MILESTONE TIERS */}
+      {/* 16-HOUR PRODUCTIVITY ENGINE */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
@@ -625,22 +529,21 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
           </div>
         </div>
 
-        {/* 16-Hour Progress Bar matching the Milestone Tier Color */}
         <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
           <div
             className={`h-full transition-all duration-500 rounded-full ${engineTier.barColor}`}
-            style={{ width: `${engineTier.pct}%` }}
+            style={{ width: `${Math.min(100, engineTier.pct)}%` }}
           />
         </div>
 
-        {/* Unified Milestone Progression Key */}
+        {/* 6-TIER PROGRESSION FRAMEWORK KEY (INCLUDES OVERDRIVE >100%) */}
         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
           <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
             📌 Focus Milestone Progression Framework
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-bold text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 text-[11px] font-bold text-center">
             <div className="p-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-600">
-              🌱 Seed Phase (0%)
+              🌱 Seed (0%)
             </div>
             <div className="p-1.5 bg-sky-50 border border-sky-200 rounded-lg text-sky-900">
               ⚡ Spark (1-33%)
@@ -651,14 +554,302 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
             <div className="p-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900">
               🚀 Velocity (67-99%)
             </div>
-            <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 col-span-2 sm:col-span-1">
-              🏆 Apex (100%+)
+            <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900">
+              🏆 Apex (100%)
+            </div>
+            <div className="p-1.5 bg-purple-100 border border-purple-300 text-purple-950 font-black rounded-lg col-span-2 sm:col-span-1">
+              💥 Overdrive (&gt;100%)
             </div>
           </div>
         </div>
       </div>
 
-      {/* DAILY NON-NEGOTIABLES & AI HABIT DIAGNOSTICS */}
+      {/* CENTRALIZED HABIT FOCUS HUB, TIME LOGGER, SLEEP, SCREEN & JOURNAL LOG */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
+        <div className="border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+              <span>⏱️</span>
+              <span>Habit Focus Hub & Daily Log</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Log habit duration, track sleep/screen time, and write reflection notes
+            </p>
+          </div>
+          {isLogSaved && !isEditingLog && (
+            <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 flex items-center gap-1 self-start sm:self-auto">
+              ✓ Daily Log Saved
+            </span>
+          )}
+        </div>
+
+        {/* SECTION 1: HABIT SELECTOR, STOPWATCH & MANUAL LOGGING (+15, +30, +60, +90, +120) */}
+        {timeSlotHabits.length > 0 ? (
+          <div className="space-y-4">
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
+              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                🎯 Select Target Non-Negotiable
+              </label>
+              <select
+                value={selectedHabitForLogger}
+                onChange={(e) => {
+                  setSelectedHabitForLogger(e.target.value);
+                  if (isTimerRunning) {
+                    setIsTimerRunning(false);
+                    setTimerSeconds(0);
+                  }
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer shadow-2xs"
+              >
+                {timeSlotHabits.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.emoji || '⚡'} {h.title} — Logged: {h.logged_duration_mins || 0} / {h.target_duration_mins || 0} mins
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* LIVE FOCUS STOPWATCH BOX */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
+                <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    ⏱️ Live Focus Stopwatch
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
+                    {isTimerRunning ? 'Active Session' : 'Idle'}
+                  </span>
+                </div>
+
+                <div className="text-center py-2">
+                  <span className="font-mono text-3xl font-black text-slate-900 tracking-wider">
+                    {formatTimer(timerSeconds)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60">
+                  <button
+                    type="button"
+                    onClick={() => setIsTimerRunning(!isTimerRunning)}
+                    className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer shadow-2xs ${
+                      isTimerRunning
+                        ? 'bg-amber-500 text-white hover:bg-amber-600'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {isTimerRunning ? 'Pause Timer' : '▶ Start Timer'}
+                  </button>
+
+                  {timerSeconds > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSaveLoggerTimer}
+                      className="px-3.5 py-2 text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 rounded-xl cursor-pointer shadow-2xs"
+                    >
+                      💾 Save
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsTimerRunning(false);
+                      setTimerSeconds(0);
+                    }}
+                    className="px-3 py-2 text-xs font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-all"
+                    title="Reset Stopwatch back to 00:00:00"
+                  >
+                    🔄 Reset Timer
+                  </button>
+                </div>
+              </div>
+
+              {/* MANUAL DURATION LOGGING WITH PRESETS (+15, +30, +60, +90, +120) */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
+                <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    ✍️ Manual Duration Logging
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetLoggerMins}
+                    className="text-[10px] font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2 py-0.5 rounded cursor-pointer transition-all"
+                    title="Clear logged minutes for selected habit to 0"
+                  >
+                    Clear Today's Log (0m)
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-400">Presets:</span>
+                    {[15, 30, 60, 90, 120].map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => setManualMinsLoggerInput(String(mins))}
+                        className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-300 hover:border-emerald-400 rounded-lg cursor-pointer transition-all"
+                      >
+                        +{mins}m
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="Enter minutes (e.g. 45)"
+                        value={manualMinsLoggerInput}
+                        onChange={(e) => setManualMinsLoggerInput(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                      />
+                      <span className="absolute right-3 top-2 text-[10px] font-bold text-slate-400">mins</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleSaveLoggerManualMins}
+                      className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl cursor-pointer shadow-2xs transition-all"
+                    >
+                      + Add Log
+                    </button>
+                  </div>
+                </div>
+
+                <p className="text-[10px] font-medium text-slate-400 italic">
+                  Logged duration instantly updates habit progress bar & milestone tier.
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400 text-center py-2">
+            No time slot habits added yet. Add a time slot non-negotiable below to enable logging.
+          </p>
+        )}
+
+        {/* SECTION 2: SLEEP, SCREEN TIME & DAILY REFLECTION JOURNAL (INTEGRATED) */}
+        <div className="border-t border-slate-200/80 pt-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
+              📊 Daily Sleep, Screen Time & Reflection Journal
+            </h3>
+            {isLogSaved && !isEditingLog && (
+              <button
+                type="button"
+                onClick={() => setIsEditingLog(true)}
+                className="px-3 py-1 bg-white border border-slate-300 hover:border-slate-400 text-slate-800 text-xs font-bold rounded-xl cursor-pointer transition-all"
+              >
+                Edit Daily Log
+              </button>
+            )}
+          </div>
+
+          {isLogSaved && !isEditingLog ? (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+              <div className="grid grid-cols-2 gap-8">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
+                  <span className="text-lg font-black text-slate-900">{sleepHours || '0'} hrs</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
+                  <span className="text-lg font-black text-slate-900">{screenTimeHours || '0'} hrs</span>
+                </div>
+              </div>
+
+              {journalNote && (
+                <div className="pt-2 border-t border-slate-200/80">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                    ✍️ Daily Comments & Reflection Note
+                  </span>
+                  <p className="text-xs font-medium text-slate-800 whitespace-pre-wrap leading-relaxed bg-white p-3 rounded-xl border border-slate-200">
+                    {journalNote}
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Sleep Duration (Hours)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="e.g. 7.5"
+                    value={sleepHours}
+                    onChange={(e) => setSleepHours(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Screen Time (Hours)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    placeholder="e.g. 4.0"
+                    value={screenTimeHours}
+                    onChange={(e) => setScreenTimeHours(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl text-xs text-blue-900 font-semibold">
+                💡 <strong>Health Targets:</strong> Sleep 7.0–9.0 hrs/night for neuro recovery; keep non-work screen time &lt; 2.0–3.0 hrs/day.
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    ✍️ Daily Reflection & Comments (Max 10,000 Chars)
+                  </label>
+                  <span className={`text-[10px] font-bold ${journalNote.length > 9500 ? 'text-rose-600' : 'text-slate-400'}`}>
+                    {journalNote.length} / 10,000
+                  </span>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={10000}
+                  placeholder="Log daily wins, obstacles encountered, mindset state, or key takeaways for today..."
+                  value={journalNote}
+                  onChange={(e) => setJournalNote(e.target.value)}
+                  className="w-full p-3.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600 leading-relaxed resize-y"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                {isEditingLog && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLog(false)}
+                    className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={saveDailyLog}
+                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+                >
+                  {isEditingLog ? 'Update Daily Log & Journal' : `Save Daily Log for ${selectedDate}`}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* DAILY NON-NEGOTIABLES LIST */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div>
@@ -707,8 +898,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
               {timeSlotHabits.map((habit) => {
                 const target = habit.target_duration_mins || 0;
                 const logged = habit.logged_duration_mins || 0;
-                
-                // RESOLVE HABIT PROGRESS TIER
                 const tier = getProgressMilestoneTier(logged, target);
 
                 return (
@@ -738,24 +927,18 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                           <div className="flex flex-wrap items-center gap-2 mt-1">
                             {habit.time_to_focus && (
                               <span className="text-[10px] font-bold text-slate-700 bg-slate-200/80 px-2 py-0.5 rounded">
-                                🕒 Time Slot: {formatTo12Hour(habit.time_to_focus)}
+                                🕒 Schedule: {formatTo12Hour(habit.time_to_focus)}
                               </span>
                             )}
-                            
-                            <button
-                              type="button"
-                              onClick={() => openLogMinsPopover(habit)}
-                              title="Click to edit or reset logged minutes"
-                              className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 hover:bg-emerald-200/80 px-2.5 py-0.5 rounded flex items-center gap-1 transition-all cursor-pointer"
-                            >
-                              Logged Today: {logged} / {target} mins ✏️
-                            </button>
+                            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
+                              Logged Today: {logged} / {target} mins
+                            </span>
                           </div>
                         </div>
                       </div>
 
+                      {/* CLEAN HABIT ROW CONTROLS */}
                       <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
-                        
                         <button
                           type="button"
                           onClick={() => runAiHabitDiagnostics(habit)}
@@ -764,38 +947,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                         >
                           💡 AI Micro-Strategy
                         </button>
-
-                        {activeTimerHabitId === habit.id ? (
-                          <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-slate-300">
-                            <span className="font-mono text-xs font-bold text-slate-800">{formatTimer(timerSeconds)}</span>
-                            <button
-                              type="button"
-                              onClick={() => setIsTimerRunning(!isTimerRunning)}
-                              className="text-[10px] font-bold text-emerald-700 px-1.5 py-0.5 rounded bg-emerald-50 cursor-pointer"
-                            >
-                              {isTimerRunning ? 'Pause' : 'Start'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => stopAndSaveTimer(habit)}
-                              className="text-[10px] font-bold text-rose-600 px-1.5 py-0.5 rounded bg-rose-50 cursor-pointer"
-                            >
-                              Stop
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveTimerHabitId(habit.id || null);
-                              setTimerSeconds(0);
-                              setIsTimerRunning(true);
-                            }}
-                            className="text-xs font-bold text-slate-700 hover:text-emerald-700 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 cursor-pointer"
-                          >
-                            ⏱️ Start Timer
-                          </button>
-                        )}
 
                         <button
                           type="button"
@@ -828,7 +979,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                         <div className="w-full bg-slate-200/80 rounded-full h-2 overflow-hidden">
                           <div
                             className={`h-full transition-all duration-500 rounded-full ${tier.barColor}`}
-                            style={{ width: `${tier.pct}%` }}
+                            style={{ width: `${Math.min(100, tier.pct)}%` }}
                           />
                         </div>
                       </div>
@@ -913,93 +1064,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
         </div>
 
       </div>
-
-      {/* POPOVER MODAL FOR LOGGED TIMINGS */}
-      {editingLogMinsHabit && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-xs bg-white rounded-2xl border border-slate-200 p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <h3 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
-                <span>{editingLogMinsHabit.emoji}</span>
-                <span>Log Duration</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingLogMinsHabit(null)}
-                className="text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-xs font-bold text-slate-700">
-              {editingLogMinsHabit.title} ({selectedDate})
-            </p>
-
-            <div className="space-y-1">
-              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400">
-                Quick Increment (+Mins)
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {[15, 30, 60].map((mins) => (
-                  <button
-                    key={mins}
-                    type="button"
-                    onClick={() => {
-                      const current = parseInt(logMinsInputValue, 10) || 0;
-                      setLogMinsInputValue(String(current + mins));
-                    }}
-                    className="py-1 px-2 text-xs font-bold bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 rounded-lg transition-all cursor-pointer"
-                  >
-                    +{mins}m
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
-                Exact Total Minutes Logged
-              </label>
-              <input
-                type="number"
-                min="0"
-                value={logMinsInputValue}
-                onChange={(e) => setLogMinsInputValue(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-                placeholder="e.g. 45"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => handleSaveLoggedMinsPopover(0)}
-                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs rounded-xl transition-all cursor-pointer border border-rose-200"
-              >
-                Reset (0m)
-              </button>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEditingLogMinsHabit(null)}
-                  className="px-3 py-1.5 text-xs font-bold text-slate-500 hover:bg-slate-100 rounded-xl cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveLoggedMinsPopover()}
-                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer"
-                >
-                  Save Log
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ADD / EDIT HABIT DETAILS MODAL */}
       {showAddModal && (
