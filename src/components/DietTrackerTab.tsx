@@ -15,8 +15,30 @@ interface FoodLogItem {
   log_date: string;
   meal_slot: string;
   food_name: string;
-  servings_count: number;
-  weight_grams: number;
+  unit_type: 'count' | 'grams' | 'ml';
+  portion_value: number;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  fiber_g: number;
+}
+
+interface CompulsoryItem {
+  id: string;
+  item_name: string;
+  portion_desc: string;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  fiber_g: number;
+}
+
+interface CachedNutrition {
+  food_key: string;
+  unit_type: 'count' | 'grams' | 'ml';
+  base_amount: number;
   calories: number;
   protein_g: number;
   carbs_g: number;
@@ -44,12 +66,33 @@ const DIET_AFFIRMATIONS = [
   "“Respect your fitness goals enough to feed your body what it actually needs.”"
 ];
 
+const callGeminiWithRetry = async <T,>(
+  apiCall: () => Promise<T>,
+  retries = 2,
+  delay = 1000
+): Promise<T> => {
+  try {
+    return await apiCall();
+  } catch (error: any) {
+    const isQuotaError =
+      error?.status === 429 ||
+      error?.message?.includes('429') ||
+      error?.message?.includes('RESOURCE_EXHAUSTED');
+
+    if (retries > 0 && isQuotaError) {
+      await new Promise((res) => setTimeout(res, delay));
+      return callGeminiWithRetry(apiCall, retries - 1, delay * 2);
+    }
+    throw error;
+  }
+};
+
 export function DietTrackerTab({ userId }: { userId: string }) {
   const [selectedDate, setSelectedDate] = useState<string>(
     new Date().toISOString().split('T')[0]
   );
 
-  // Targets & Logs
+  // Targets & Food Logs
   const [targets, setTargets] = useState<DietTargets>({
     daily_calories: 2000,
     protein_grams: 150,
@@ -60,20 +103,25 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [foodLogs, setFoodLogs] = useState<FoodLogItem[]>([]);
   const [isCalculatingTargets, setIsCalculatingTargets] = useState<boolean>(false);
 
+  // Daily Compulsory Intake Checklist State
+  const [compulsoryItems, setCompulsoryItems] = useState<CompulsoryItem[]>([]);
+  const [completedCompulsoryIds, setCompletedCompulsoryIds] = useState<Set<string>>(new Set());
+  const [showAddCompulsoryModal, setShowAddCompulsoryModal] = useState<boolean>(false);
+  const [newCompulsoryName, setNewCompulsoryName] = useState<string>('');
+  const [newCompulsoryPortion, setNewCompulsoryPortion] = useState<string>('1 Scoop');
+  const [isAddingCompulsory, setIsAddingCompulsory] = useState<boolean>(false);
+
   // Natural Language Quick Log State
   const [naturalMealQuery, setNaturalMealQuery] = useState<string>('');
   const [isParsingNaturalText, setIsParsingNaturalText] = useState<boolean>(false);
 
-  // One-Tap Macro Swapper State
-  const [aiMacroSwap, setAiMacroSwap] = useState<string | null>(null);
-  const [isGeneratingSwap, setIsGeneratingSwap] = useState<boolean>(false);
-
-  // Form State
+  // Form State with Portion Measurement Modes
   const [mealSlot, setMealSlot] = useState<string>('Breakfast');
   const [foodName, setFoodName] = useState<string>('');
-  const [servingsCount, setServingsCount] = useState<string>('1');
-  const [weightGrams, setWeightGrams] = useState<string>('150');
+  const [unitType, setUnitType] = useState<'count' | 'grams' | 'ml'>('count');
+  const [portionValue, setPortionValue] = useState<string>('2');
   const [isLoggingFood, setIsLoggingFood] = useState<boolean>(false);
+  const [loggedFromCacheNotice, setLoggedFromCacheNotice] = useState<string | null>(null);
 
   const getApiKey = () => {
     return (
@@ -96,7 +144,25 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   useEffect(() => {
     fetchDietTargets(selectedDate);
     fetchFoodLogs(selectedDate);
+    fetchCompulsoryChecklist(selectedDate);
   }, [selectedDate, userId]);
+
+  // LOCAL NUTRITION MEMORY CACHE HELPERS
+  const getCachedNutrition = (name: string, unit: 'count' | 'grams' | 'ml'): CachedNutrition | null => {
+    const key = `zeno_food_${name.trim().toLowerCase()}_${unit}`;
+    const cachedStr = localStorage.getItem(key);
+    if (!cachedStr) return null;
+    try {
+      return JSON.parse(cachedStr);
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const setCachedNutrition = (nutrition: CachedNutrition) => {
+    const key = `zeno_food_${nutrition.food_key.trim().toLowerCase()}_${nutrition.unit_type}`;
+    localStorage.setItem(key, JSON.stringify(nutrition));
+  };
 
   const fetchDietTargets = async (dateStr: string) => {
     const { data } = await supabase
@@ -131,6 +197,183 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     else setFoodLogs([]);
   };
 
+  // FETCH COMPULSORY CHECKLIST & DEFAULT NUTRITION VALUES
+  const fetchCompulsoryChecklist = async (dateStr: string) => {
+    const { data: items } = await supabase
+      .from('compulsory_food_items')
+      .select('*')
+      .eq('user_id', userId);
+
+    let activeItems: CompulsoryItem[] = (items || []).map((i) => ({
+      id: i.id,
+      item_name: i.item_name,
+      portion_desc: i.portion_desc,
+      calories: i.calories || 120,
+      protein_g: i.protein_g || 24,
+      carbs_g: i.carbs_g || 3,
+      fat_g: i.fat_g || 2,
+      fiber_g: i.fiber_g || 0,
+    }));
+
+    // Fallback default items with calculated nutrition
+    if (activeItems.length === 0) {
+      activeItems = [
+        { id: 'def-1', item_name: 'Whey Protein', portion_desc: '1 Scoop', calories: 120, protein_g: 24, carbs_g: 3, fat_g: 2, fiber_g: 0 },
+        { id: 'def-2', item_name: 'Boiled Eggs', portion_desc: '2 Eggs', calories: 140, protein_g: 12, carbs_g: 1, fat_g: 10, fiber_g: 0 },
+        { id: 'def-3', item_name: 'Multivitamin & Fish Oil', portion_desc: '1 Tablet', calories: 10, protein_g: 0, carbs_g: 0, fat_g: 1, fiber_g: 0 },
+      ];
+    }
+
+    setCompulsoryItems(activeItems);
+
+    const { data: logs } = await supabase
+      .from('compulsory_food_logs')
+      .select('item_id')
+      .eq('user_id', userId)
+      .eq('log_date', dateStr)
+      .eq('is_completed', true);
+
+    if (logs) {
+      setCompletedCompulsoryIds(new Set(logs.map((l) => l.item_id)));
+    } else {
+      const cached = localStorage.getItem(`zeno_compulsory_logs_${userId}_${dateStr}`);
+      if (cached) setCompletedCompulsoryIds(new Set(JSON.parse(cached)));
+      else setCompletedCompulsoryIds(new Set());
+    }
+  };
+
+  // TOGGLE COMPULSORY ITEM: AUTO-LOGS / DEDUCTS CALORIES & MACROS
+  const toggleCompulsoryItem = async (item: CompulsoryItem) => {
+    const isCurrentlyDone = completedCompulsoryIds.has(item.id);
+    const updatedSet = new Set(completedCompulsoryIds);
+    const autoLogName = `📌 ${item.item_name} (${item.portion_desc})`;
+
+    if (isCurrentlyDone) {
+      updatedSet.delete(item.id);
+      
+      // 1. Remove from compulsory logs
+      await supabase
+        .from('compulsory_food_logs')
+        .delete()
+        .eq('user_id', userId)
+        .eq('item_id', item.id)
+        .eq('log_date', selectedDate);
+
+      // 2. Delete corresponding log entry from food_logs
+      await supabase
+        .from('food_logs')
+        .delete()
+        .eq('user_id', userId)
+        .eq('log_date', selectedDate)
+        .eq('food_name', autoLogName);
+
+    } else {
+      updatedSet.add(item.id);
+
+      // 1. Mark as completed in compulsory logs
+      await supabase.from('compulsory_food_logs').upsert({
+        user_id: userId,
+        item_id: item.id,
+        log_date: selectedDate,
+        is_completed: true,
+      });
+
+      // 2. Auto-insert calories and macros into daily food_logs
+      const payload = {
+        user_id: userId,
+        log_date: selectedDate,
+        meal_slot: 'Breakfast',
+        food_name: autoLogName,
+        unit_type: 'count' as const,
+        portion_value: 1,
+        calories: item.calories || 120,
+        protein_g: item.protein_g || 20,
+        carbs_g: item.carbs_g || 5,
+        fat_g: item.fat_g || 3,
+        fiber_g: item.fiber_g || 0,
+      };
+
+      await supabase.from('food_logs').insert(payload);
+    }
+
+    setCompletedCompulsoryIds(updatedSet);
+    localStorage.setItem(
+      `zeno_compulsory_logs_${userId}_${selectedDate}`,
+      JSON.stringify(Array.from(updatedSet))
+    );
+
+    // Refresh daily food logs to update progress bars instantly
+    fetchFoodLogs(selectedDate);
+  };
+
+  // ADD COMPULSORY ITEM WITH AUTOMATIC NUTRITION ESTIMATION
+  const handleAddCompulsoryItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCompulsoryName.trim()) return;
+
+    setIsAddingCompulsory(true);
+
+    let nutrition = { calories: 120, protein_g: 20, carbs_g: 5, fat_g: 3, fiber_g: 0 };
+    const query = `${newCompulsoryPortion.trim()} ${newCompulsoryName.trim()}`;
+
+    try {
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Calculate exact calories and macros for item: "${query}".
+      Return ONLY JSON: {"calories": 140, "protein_g": 24.0, "carbs_g": 3.0, "fat_g": 2.0, "fiber_g": 0.0}`;
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
+
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+
+      const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        nutrition = {
+          calories: parseInt(parsed.calories, 10) || 120,
+          protein_g: parseFloat(parsed.protein_g) || 20,
+          carbs_g: parseFloat(parsed.carbs_g) || 5,
+          fat_g: parseFloat(parsed.fat_g) || 3,
+          fiber_g: parseFloat(parsed.fiber_g) || 0,
+        };
+      }
+    } catch (err) {
+      console.error('Compulsory item calculation fallback used:', err);
+    }
+
+    const payload = {
+      user_id: userId,
+      item_name: newCompulsoryName.trim(),
+      portion_desc: newCompulsoryPortion.trim() || '1 Serving',
+      ...nutrition,
+    };
+
+    const { data } = await supabase
+      .from('compulsory_food_items')
+      .insert(payload)
+      .select()
+      .single();
+
+    const newItem: CompulsoryItem = data || { id: Date.now().toString(), ...payload };
+    setCompulsoryItems([...compulsoryItems, newItem]);
+
+    setNewCompulsoryName('');
+    setNewCompulsoryPortion('1 Scoop');
+    setIsAddingCompulsory(false);
+    setShowAddCompulsoryModal(false);
+  };
+
+  const handleDeleteCompulsoryItem = async (id: string) => {
+    await supabase.from('compulsory_food_items').delete().eq('id', id);
+    fetchCompulsoryChecklist(selectedDate);
+  };
+
   const generateAiTargets = async (dateStr: string) => {
     setIsCalculatingTargets(true);
 
@@ -157,15 +400,16 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     try {
       const apiKey = getApiKey();
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Given a user with Current Weight: ${weight} kg, Height: ${height} cm, Target Weight Loss Goal: ${targetW} kg.
+      const prompt = `Given a user with Current Weight: ${weight} kg, Height: ${height} cm, Target Weight Goal: ${targetW} kg.
       Calculate their daily nutrition plan for optimal weight loss and muscle retention.
-      Return ONLY a JSON object with strictly these keys: 
-      "daily_calories" (integer), "protein_grams" (number), "carbs_grams" (number), "fat_grams" (number), "fiber_grams" (number). Do not wrap in markdown syntax.`;
+      Return ONLY a JSON object: {"daily_calories": 1800, "protein_grams": 140, "carbs_grams": 160, "fat_grams": 50, "fiber_grams": 30}`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
 
       let cleanText = response.text || '';
       cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -199,7 +443,114 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     setIsCalculatingTargets(false);
   };
 
-  // AI Natural Language Quick Log
+  // ITEM LOGGING WITH LOCAL MEMORY CACHE
+  const handleAddFood = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!foodName.trim()) return;
+
+    setIsLoggingFood(true);
+    setLoggedFromCacheNotice(null);
+
+    const enteredVal = parseFloat(portionValue) || 1;
+    const normalizedName = foodName.trim().toLowerCase();
+
+    // Check Local Memory Cache First
+    const cachedItem = getCachedNutrition(normalizedName, unitType);
+
+    let nutrition = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 };
+
+    if (cachedItem) {
+      const ratio = enteredVal / cachedItem.base_amount;
+      nutrition = {
+        calories: Math.round(cachedItem.calories * ratio),
+        protein_g: Number((cachedItem.protein_g * ratio).toFixed(1)),
+        carbs_g: Number((cachedItem.carbs_g * ratio).toFixed(1)),
+        fat_g: Number((cachedItem.fat_g * ratio).toFixed(1)),
+        fiber_g: Number((cachedItem.fiber_g * ratio).toFixed(1)),
+      };
+
+      setLoggedFromCacheNotice(`⚡ Calculated locally from memory cache for "${foodName}" (${enteredVal} ${unitType})`);
+      setTimeout(() => setLoggedFromCacheNotice(null), 4000);
+    } else {
+      const baseAmount = unitType === 'count' ? 1 : 100;
+
+      try {
+        const apiKey = getApiKey();
+        const ai = new GoogleGenAI({ apiKey });
+        const prompt = `Provide precise nutritional baseline for food: "${foodName}".
+        Measurement: Exactly ${baseAmount} ${unitType === 'count' ? 'serving/count' : unitType === 'grams' ? 'grams' : 'milliliters (ml)'}.
+        Return ONLY JSON: {"calories": integer, "protein_g": number, "carbs_g": number, "fat_g": number, "fiber_g": number}`;
+
+        const response = await callGeminiWithRetry(() =>
+          ai.models.generateContent({
+            model: 'gemini-3.5-flash',
+            contents: prompt,
+          })
+        );
+
+        let cleanText = response.text || '';
+        cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+
+        const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          const baseNutrition = {
+            calories: parseInt(parsed.calories, 10) || 150,
+            protein_g: parseFloat(parsed.protein_g) || 5,
+            carbs_g: parseFloat(parsed.carbs_g) || 20,
+            fat_g: parseFloat(parsed.fat_g) || 3,
+            fiber_g: parseFloat(parsed.fiber_g) || 2,
+          };
+
+          setCachedNutrition({
+            food_key: normalizedName,
+            unit_type: unitType,
+            base_amount: baseAmount,
+            ...baseNutrition,
+          });
+
+          const ratio = enteredVal / baseAmount;
+          nutrition = {
+            calories: Math.round(baseNutrition.calories * ratio),
+            protein_g: Number((baseNutrition.protein_g * ratio).toFixed(1)),
+            carbs_g: Number((baseNutrition.carbs_g * ratio).toFixed(1)),
+            fat_g: Number((baseNutrition.fat_g * ratio).toFixed(1)),
+            fiber_g: Number((baseNutrition.fiber_g * ratio).toFixed(1)),
+          };
+        }
+      } catch (err) {
+        console.error('AI food breakdown fallback used:', err);
+        const baseCals = unitType === 'count' ? 120 : enteredVal * 1.5;
+        nutrition = {
+          calories: Math.round(baseCals),
+          protein_g: Number((baseCals * 0.05).toFixed(1)),
+          carbs_g: Number((baseCals * 0.15).toFixed(1)),
+          fat_g: Number((baseCals * 0.03).toFixed(1)),
+          fiber_g: Number((baseCals * 0.01).toFixed(1)),
+        };
+      }
+    }
+
+    const payload = {
+      user_id: userId,
+      log_date: selectedDate,
+      meal_slot: mealSlot,
+      food_name: foodName.trim(),
+      unit_type: unitType,
+      portion_value: enteredVal,
+      ...nutrition,
+    };
+
+    const { error } = await supabase.from('food_logs').insert(payload);
+    setIsLoggingFood(false);
+
+    if (!error) {
+      setFoodName('');
+      fetchFoodLogs(selectedDate);
+    }
+  };
+
+  // AI NATURAL LANGUAGE QUICK LOG
   const handleNaturalLanguageLog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!naturalMealQuery.trim()) return;
@@ -209,14 +560,12 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     try {
       const apiKey = getApiKey();
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Parse this natural meal text: "${naturalMealQuery}"
-      Target Meal Slot: ${mealSlot}
-
-      Estimate nutritional breakdown accurately into JSON format:
+      const prompt = `Parse meal text: "${naturalMealQuery}". Target Slot: ${mealSlot}.
+      Estimate breakdown into JSON:
       {
-        "food_name": "clean descriptive name",
-        "servings_count": number,
-        "weight_grams": number,
+        "food_name": "descriptive name",
+        "unit_type": "count" | "grams" | "ml",
+        "portion_value": number,
         "calories": integer,
         "protein_g": number,
         "carbs_g": number,
@@ -224,10 +573,12 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         "fiber_g": number
       }`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
 
       let cleanText = response.text || '';
       cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -240,8 +591,8 @@ export function DietTrackerTab({ userId }: { userId: string }) {
           log_date: selectedDate,
           meal_slot: mealSlot,
           food_name: parsed.food_name || naturalMealQuery,
-          servings_count: parsed.servings_count || 1,
-          weight_grams: parsed.weight_grams || 150,
+          unit_type: (parsed.unit_type === 'grams' || parsed.unit_type === 'ml') ? parsed.unit_type : 'count',
+          portion_value: parsed.portion_value || 1,
           calories: parsed.calories || 250,
           protein_g: parsed.protein_g || 10,
           carbs_g: parsed.carbs_g || 30,
@@ -250,6 +601,18 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         };
 
         await supabase.from('food_logs').insert(payload);
+
+        setCachedNutrition({
+          food_key: (parsed.food_name || naturalMealQuery).trim().toLowerCase(),
+          unit_type: payload.unit_type as any,
+          base_amount: payload.portion_value,
+          calories: payload.calories,
+          protein_g: payload.protein_g,
+          carbs_g: payload.carbs_g,
+          fat_g: payload.fat_g,
+          fiber_g: payload.fiber_g,
+        });
+
         setNaturalMealQuery('');
         fetchFoodLogs(selectedDate);
       }
@@ -257,94 +620,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       console.error('Natural language parsing error:', err);
     } finally {
       setIsParsingNaturalText(false);
-    }
-  };
-
-  // One-Tap Macro Swapper
-  const handleGenerateMacroSwap = async () => {
-    setIsGeneratingSwap(true);
-
-    try {
-      const apiKey = getApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Give a single high-protein, low-calorie healthier swap recommendation for a user whose daily calorie intake is currently ${totals.cals} / ${targets.daily_calories} kcal. Format in 1-2 punchy sentences.`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
-
-      setAiMacroSwap(response.text || 'Replace heavy carb side-dishes with steamed vegetables or grilled lean chicken for high satiety.');
-    } catch (err) {
-      console.error('Macro swapper fallback used:', err);
-    } finally {
-      setIsGeneratingSwap(false);
-    }
-  };
-
-  const handleAddFood = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!foodName.trim()) return;
-
-    setIsLoggingFood(true);
-
-    const wGrams = parseFloat(weightGrams) || 100;
-    const sCount = parseFloat(servingsCount) || 1;
-    const totalGrams = wGrams * sCount;
-
-    let nutrition = {
-      calories: Math.round(totalGrams * 1.6),
-      protein_g: Number((totalGrams * 0.08).toFixed(1)),
-      carbs_g: Number((totalGrams * 0.22).toFixed(1)),
-      fat_g: Number((totalGrams * 0.04).toFixed(1)),
-      fiber_g: Number((totalGrams * 0.02).toFixed(1)),
-    };
-
-    try {
-      const apiKey = getApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Estimate total nutrition for: "${foodName}", ${sCount} serving(s) weighing total ${totalGrams} grams.
-      Return ONLY JSON: {"calories": 320, "protein_g": 12.5, "carbs_g": 45.0, "fat_g": 9.0, "fiber_g": 3.2}`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash',
-        contents: prompt,
-      });
-
-      let cleanText = response.text || '';
-      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
-
-      const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]);
-        nutrition = {
-          calories: parseInt(parsed.calories, 10) || nutrition.calories,
-          protein_g: parseFloat(parsed.protein_g) || nutrition.protein_g,
-          carbs_g: parseFloat(parsed.carbs_g) || nutrition.carbs_g,
-          fat_g: parseFloat(parsed.fat_g) || nutrition.fat_g,
-          fiber_g: parseFloat(parsed.fiber_g) || nutrition.fiber_g,
-        };
-      }
-    } catch (err) {
-      console.error('AI food breakdown fallback used:', err);
-    }
-
-    const payload = {
-      user_id: userId,
-      log_date: selectedDate,
-      meal_slot: mealSlot,
-      food_name: foodName.trim(),
-      servings_count: sCount,
-      weight_grams: wGrams,
-      ...nutrition,
-    };
-
-    const { error } = await supabase.from('food_logs').insert(payload);
-    setIsLoggingFood(false);
-
-    if (!error) {
-      setFoodName('');
-      fetchFoodLogs(selectedDate);
     }
   };
 
@@ -363,6 +638,9 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }),
     { cals: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }
   );
+
+  const compulsoryCompletedCount = compulsoryItems.filter((i) => completedCompulsoryIds.has(i.id)).length;
+  const compulsoryPct = compulsoryItems.length > 0 ? Math.round((compulsoryCompletedCount / compulsoryItems.length) * 100) : 0;
 
   return (
     <div className="space-y-6">
@@ -401,6 +679,84 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </div>
       </div>
 
+      {/* DAILY COMPULSORY FOOD TAKE CHECKLIST */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+              <span>📌</span>
+              <span>Daily Compulsory Food Intake Checklist</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Ticking an item auto-calculates and logs its calories & macros for today ({compulsoryCompletedCount} / {compulsoryItems.length} Completed)
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAddCompulsoryModal(true)}
+            className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
+          >
+            + Add Compulsory Item
+          </button>
+        </div>
+
+        {/* Progress Bar */}
+        <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+          <div
+            className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
+            style={{ width: `${compulsoryPct}%` }}
+          />
+        </div>
+
+        {/* CHECKLIST GRID */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+          {compulsoryItems.map((item) => {
+            const isDone = completedCompulsoryIds.has(item.id);
+
+            return (
+              <div
+                key={item.id}
+                onClick={() => toggleCompulsoryItem(item)}
+                className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer ${
+                  isDone
+                    ? 'bg-emerald-50/60 border-emerald-300 text-emerald-950'
+                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-400'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={isDone}
+                    onChange={() => {}}
+                    className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <div>
+                    <span className={`text-xs font-bold block ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
+                      {item.item_name}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-800 block">
+                      {item.portion_desc} • 🔥 {item.calories} kcal ({item.protein_g}g P)
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteCompulsoryItem(item.id);
+                  }}
+                  className="text-slate-300 hover:text-rose-600 text-xs font-bold p-1"
+                >
+                  ✕
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {/* AI TARGET NUTRITION DASHBOARD */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -408,31 +764,15 @@ export function DietTrackerTab({ userId }: { userId: string }) {
             <h2 className="text-xl font-black text-slate-900">AI Daily Macro & Calorie Targets</h2>
             <p className="text-xs text-slate-500 mt-0.5">Calculated based on your target weight goals</p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleGenerateMacroSwap}
-              disabled={isGeneratingSwap}
-              className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
-            >
-              💡 One-Tap Macro Swapper
-            </button>
-            <button
-              type="button"
-              onClick={() => generateAiTargets(selectedDate)}
-              disabled={isCalculatingTargets}
-              className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50"
-            >
-              {isCalculatingTargets ? 'AI Recalculating...' : '🔄 Recalculate AI Plan'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => generateAiTargets(selectedDate)}
+            disabled={isCalculatingTargets}
+            className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50"
+          >
+            {isCalculatingTargets ? 'AI Recalculating...' : '🔄 Recalculate AI Plan'}
+          </button>
         </div>
-
-        {aiMacroSwap && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-semibold">
-            💡 <strong>AI Smart Swap Suggestion:</strong> {aiMacroSwap}
-          </div>
-        )}
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
           <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1">
@@ -481,14 +821,14 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="border-b border-slate-100 pb-2">
           <h2 className="text-lg font-black text-slate-900">⚡ Natural Language Quick-Log</h2>
-          <p className="text-xs text-slate-500">Describe your meal in plain English (e.g. "2 idlys, sambar, and black coffee")</p>
+          <p className="text-xs text-slate-500">Describe your meal in plain English (e.g. "2 scoops whey protein in 300ml milk" or "200g cooked rice")</p>
         </div>
 
         <form onSubmit={handleNaturalLanguageLog} className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             required
-            placeholder="e.g. 2 boiled eggs, 1 bowl oatmeal with almonds, and black coffee"
+            placeholder="e.g. 2 boiled eggs, 1 scoop whey protein, 250ml milk"
             value={naturalMealQuery}
             onChange={(e) => setNaturalMealQuery(e.target.value)}
             className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
@@ -503,12 +843,20 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </form>
       </div>
 
-      {/* LOG FOOD INTAKE & DETAILED FORM */}
+      {/* LOG FOOD INTAKE WITH MEASUREMENT MODES & MEMORY CACHE */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
         <div className="border-b border-slate-100 pb-3">
           <h2 className="text-xl font-black text-slate-900">Log Itemized Food Intake</h2>
-          <p className="text-xs text-slate-500 mt-0.5">Gemini AI computes exact calories, protein, carbs, fat, and fiber per item</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Local memory cache calculates quantity changes instantly without burning AI tokens
+          </p>
         </div>
+
+        {loggedFromCacheNotice && (
+          <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold rounded-xl animate-fade-in">
+            {loggedFromCacheNotice}
+          </div>
+        )}
 
         <form onSubmit={handleAddFood} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -531,12 +879,12 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Food Name / Description *
+                Food Name *
               </label>
               <input
                 type="text"
                 required
-                placeholder="e.g. Rice / Omelete / Poori"
+                placeholder="e.g. Whey / Eggs / Rice / Milk"
                 value={foodName}
                 onChange={(e) => setFoodName(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
@@ -545,28 +893,37 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Count / Servings
+                Measurement Mode *
               </label>
-              <input
-                type="number"
-                step="0.1"
-                min="0.1"
-                value={servingsCount}
-                onChange={(e) => setServingsCount(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-              />
+              <select
+                value={unitType}
+                onChange={(e) => {
+                  const newUnit = e.target.value as 'count' | 'grams' | 'ml';
+                  setUnitType(newUnit);
+                  if (newUnit === 'count') setPortionValue('2');
+                  else if (newUnit === 'grams') setPortionValue('150');
+                  else if (newUnit === 'ml') setPortionValue('250');
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+              >
+                <option value="count">Count / Servings (Eggs, Scoops, Idlys)</option>
+                <option value="grams">Weight in Grams (Rice, Chicken, Oats)</option>
+                <option value="ml">Volume in ML (Milk, Juice, Water)</option>
+              </select>
             </div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Weight (Grams)
+                {unitType === 'count' ? 'Quantity (Count / Scoops)' : unitType === 'grams' ? 'Weight (Grams)' : 'Volume (ML)'} *
               </label>
               <input
                 type="number"
-                step="1"
-                min="1"
-                value={weightGrams}
-                onChange={(e) => setWeightGrams(e.target.value)}
+                step={unitType === 'count' ? '0.5' : '5'}
+                min="0.1"
+                required
+                placeholder={unitType === 'count' ? 'e.g. 2' : unitType === 'grams' ? 'e.g. 150' : 'e.g. 250'}
+                value={portionValue}
+                onChange={(e) => setPortionValue(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
               />
             </div>
@@ -578,7 +935,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
               disabled={isLoggingFood}
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
             >
-              {isLoggingFood ? 'Gemini AI Analyzing Nutrition...' : '+ Log Meal & Calculate Nutrition'}
+              {isLoggingFood ? 'Processing Nutrition...' : '+ Log Food & Calculate Nutrition'}
             </button>
           </div>
         </form>
@@ -614,7 +971,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
                         <span className="text-sm font-bold text-slate-900 block">{item.food_name}</span>
                         <div className="flex flex-wrap items-center gap-2 mt-0.5">
                           <span className="text-[10px] font-bold text-slate-600 bg-slate-200/70 px-2 py-0.5 rounded">
-                            {item.servings_count} serving(s) • {item.weight_grams}g
+                            {item.portion_value} {item.unit_type || 'serving(s)'}
                           </span>
                           <span className="text-[10px] font-bold text-slate-700 bg-slate-200/70 px-2 py-0.5 rounded">
                             P: {item.protein_g}g | C: {item.carbs_g}g | F: {item.fat_g}g | Fiber: {item.fiber_g}g
@@ -645,6 +1002,64 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </div>
 
       </div>
+
+      {/* ADD COMPULSORY ITEM MODAL WITH AUTO-CALCULATED NUTRITION */}
+      {showAddCompulsoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+            <h3 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-2">
+              Add Daily Compulsory Intake Item
+            </h3>
+
+            <form onSubmit={handleAddCompulsoryItem} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Item Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Creatine / Almonds / Whey Protein"
+                  value={newCompulsoryName}
+                  onChange={(e) => setNewCompulsoryName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Portion Description *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 1 Scoop / 5 Nuts / 200ml"
+                  value={newCompulsoryPortion}
+                  onChange={(e) => setNewCompulsoryPortion(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowAddCompulsoryModal(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isAddingCompulsory}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isAddingCompulsory ? 'Calculating Nutrition...' : 'Save & Calculate Item'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );
