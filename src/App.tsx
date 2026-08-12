@@ -5,7 +5,6 @@ import { HabitChallengeTab } from './components/HabitChallengeTab';
 import { BodyChallengeTab } from './components/BodyChallengeTab';
 import { DietTrackerTab } from './components/DietTrackerTab';
 import { GoalsChallengeTab } from './components/GoalsChallengeTab';
-import { FinanceTrackerTab } from './components/FinanceTrackerTab';
 import { RewardsTrackerTab } from './components/RewardsTrackerTab';
 import { ProfileTab } from './components/ProfileTab';
 import type { Session } from '@supabase/supabase-js';
@@ -13,7 +12,7 @@ import type { Session } from '@supabase/supabase-js';
 export function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'habits' | 'body' | 'diet' | 'goals' | 'finance' | 'rewards' | 'profile'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'habits' | 'body' | 'diet' | 'goals' | 'rewards' | 'profile'>('dashboard');
 
   // User Profile Name State
   const [displayName, setDisplayName] = useState<string>('');
@@ -262,18 +261,6 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('finance')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'finance'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            💰 Financial Ledger
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab('rewards')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               activeTab === 'rewards'
@@ -305,7 +292,6 @@ export function App() {
         {activeTab === 'body' && <BodyChallengeTab userId={session.user.id} />}
         {activeTab === 'diet' && <DietTrackerTab userId={session.user.id} />}
         {activeTab === 'goals' && <GoalsChallengeTab userId={session.user.id} />}
-        {activeTab === 'finance' && <FinanceTrackerTab userId={session.user.id} />}
         {activeTab === 'rewards' && <RewardsTrackerTab userId={session.user.id} />}
         {activeTab === 'profile' && (
           <ProfileTab

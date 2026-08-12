@@ -14,6 +14,7 @@ interface FoodLogItem {
   id?: string;
   log_date: string;
   meal_slot: string;
+  time_consumed?: string;
   food_name: string;
   unit_type: 'count' | 'grams' | 'ml';
   portion_value: number;
@@ -46,6 +47,22 @@ interface CachedNutrition {
   carbs_g: number;
   fat_g: number;
   fiber_g: number;
+}
+
+interface GeneratedAiMeal {
+  id: string;
+  meal_slot: string;
+  time_consumed: string;
+  food_name: string;
+  portion_desc: string;
+  unit_type: 'count' | 'grams' | 'ml';
+  portion_value: number;
+  calories: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  fiber_g: number;
+  is_logged?: boolean;
 }
 
 const MEAL_SLOTS = [
@@ -102,27 +119,6 @@ const VERIFIED_NUTRITION_FACTS = [
   }
 ];
 
-const callGeminiWithRetry = async <T,>(
-  apiCall: () => Promise<T>,
-  retries = 2,
-  delay = 1000
-): Promise<T> => {
-  try {
-    return await apiCall();
-  } catch (error: any) {
-    const isQuotaError =
-      error?.status === 429 ||
-      error?.message?.includes('429') ||
-      error?.message?.includes('RESOURCE_EXHAUSTED');
-
-    if (retries > 0 && isQuotaError) {
-      await new Promise((res) => setTimeout(res, delay));
-      return callGeminiWithRetry(apiCall, retries - 1, delay * 2);
-    }
-    throw error;
-  }
-};
-
 const getDailyNutritionFact = (dateStr: string) => {
   let hash = 0;
   for (let i = 0; i < dateStr.length; i++) {
@@ -137,6 +133,16 @@ const formatPortionValue = (val: number, unit: string) => {
   const formattedNum = num % 1 === 0 ? num.toFixed(0) : num.toFixed(1);
   if (unit === 'count') return `${formattedNum} serving(s)`;
   return `${formattedNum} ${unit}`;
+};
+
+const formatTo12Hour = (time24?: string): string => {
+  if (!time24) return '';
+  const [hStr, mStr] = time24.split(':');
+  let h = parseInt(hStr, 10);
+  if (isNaN(h)) return time24;
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${mStr} ${ampm}`;
 };
 
 export function DietTrackerTab({ userId }: { userId: string }) {
@@ -171,18 +177,51 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   // Compulsory Meal Slot Confirmation Modal State
   const [pendingCompulsoryItem, setPendingCompulsoryItem] = useState<CompulsoryItem | null>(null);
   const [selectedSlotForCompulsory, setSelectedSlotForCompulsory] = useState<string>('Breakfast');
+  const [selectedTimeForCompulsory, setSelectedTimeForCompulsory] = useState<string>('');
 
   // Natural Language Quick Log State
+  const [naturalMealSlot, setNaturalMealSlot] = useState<string>('Breakfast');
+  const [naturalMealTime, setNaturalMealTime] = useState<string>('');
   const [naturalMealQuery, setNaturalMealQuery] = useState<string>('');
   const [isParsingNaturalText, setIsParsingNaturalText] = useState<boolean>(false);
 
   // Itemized Form State
   const [mealSlot, setMealSlot] = useState<string>('Breakfast');
+  const [mealTime, setMealTime] = useState<string>('');
   const [foodName, setFoodName] = useState<string>('');
   const [unitType, setUnitType] = useState<'count' | 'grams' | 'ml'>('count');
   const [portionValue, setPortionValue] = useState<string>('2');
   const [isLoggingFood, setIsLoggingFood] = useState<boolean>(false);
   const [loggedFromCacheNotice, setLoggedFromCacheNotice] = useState<string | null>(null);
+
+  // EDIT LOG ITEM MODAL STATE
+  const [editingLogItem, setEditingLogItem] = useState<FoodLogItem | null>(null);
+  const [editMealSlot, setEditMealSlot] = useState<string>('Breakfast');
+  const [editMealTime, setEditMealTime] = useState<string>('');
+  const [editFoodName, setEditFoodName] = useState<string>('');
+  const [editUnitType, setEditUnitType] = useState<'count' | 'grams' | 'ml'>('count');
+  const [editPortionValue, setEditPortionValue] = useState<string>('1');
+  const [editCalories, setEditCalories] = useState<string>('0');
+  const [editProtein, setEditProtein] = useState<string>('0');
+  const [editCarbs, setEditCarbs] = useState<string>('0');
+  const [editFat, setEditFat] = useState<string>('0');
+  const [editFiber, setEditFiber] = useState<string>('0');
+
+  // AI FULL-DAY DIET PREPARATION ENGINE STATE
+  const [showAiDietWizard, setShowAiDietWizard] = useState<boolean>(false);
+  const [foodPreferences, setFoodPreferences] = useState<string>('South Indian, High Protein, Home Cooked');
+  const [wakeTime, setWakeTime] = useState<string>('06:30');
+  const [bedTime, setBedTime] = useState<string>('22:30');
+  const [isGeneratingAiDiet, setIsGeneratingAiDiet] = useState<boolean>(false);
+  const [aiGeneratedPlan, setAiGeneratedPlan] = useState<GeneratedAiMeal[]>([]);
+
+  // AI MEAL ALTERNATE SWAPPER STATE
+  const [swapMealItem, setSwapMealItem] = useState<GeneratedAiMeal | null>(null);
+  const [swapReason, setSwapPrompt] = useState<string>('');
+  const [isSwappingMeal, setIsSwappingMeal] = useState<boolean>(false);
+
+  // ZENO PRO SUBSCRIPTION / AI LIMIT MODAL STATE
+  const [showSubscriptionModal, setShowSubscriptionModal] = useState<boolean>(false);
 
   const getApiKey = () => {
     return (
@@ -199,7 +238,34 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     fetchDietTargets(selectedDate);
     fetchFoodLogs(selectedDate);
     fetchCompulsoryChecklist(selectedDate);
+    loadCachedAiPlan(selectedDate);
   }, [selectedDate, userId]);
+
+  // EXPONENTIAL BACKOFF RETRY + SUBSCRIPTION MODAL TRIGGER
+  const callGeminiWithRetry = async <T,>(
+    apiCall: () => Promise<T>,
+    retries = 2,
+    delay = 1000
+  ): Promise<T> => {
+    try {
+      return await apiCall();
+    } catch (error: any) {
+      const isQuotaError =
+        error?.status === 429 ||
+        error?.message?.includes('429') ||
+        error?.message?.includes('RESOURCE_EXHAUSTED');
+
+      if (retries > 0 && isQuotaError) {
+        await new Promise((res) => setTimeout(res, delay));
+        return callGeminiWithRetry(apiCall, retries - 1, delay * 2);
+      }
+      
+      if (isQuotaError) {
+        setShowSubscriptionModal(true);
+      }
+      throw error;
+    }
+  };
 
   // LOCAL MEMORY CACHE HELPERS
   const getCachedNutrition = (name: string, unit: 'count' | 'grams' | 'ml'): CachedNutrition | null => {
@@ -218,6 +284,37 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     localStorage.setItem(key, JSON.stringify(nutrition));
   };
 
+  const getLocalDailyLogs = (dateStr: string): FoodLogItem[] => {
+    const cached = localStorage.getItem(`zeno_daily_food_logs_${userId}_${dateStr}`);
+    if (!cached) return [];
+    try {
+      return JSON.parse(cached);
+    } catch (e) {
+      return [];
+    }
+  };
+
+  const saveLocalDailyLogs = (dateStr: string, logs: FoodLogItem[]) => {
+    localStorage.setItem(`zeno_daily_food_logs_${userId}_${dateStr}`, JSON.stringify(logs));
+  };
+
+  const loadCachedAiPlan = (dateStr: string) => {
+    const cached = localStorage.getItem(`zeno_ai_diet_plan_${userId}_${dateStr}`);
+    if (cached) {
+      try {
+        setAiGeneratedPlan(JSON.parse(cached));
+      } catch (e) {}
+    } else {
+      setAiGeneratedPlan([]);
+    }
+  };
+
+  const saveCachedAiPlan = (dateStr: string, plan: GeneratedAiMeal[]) => {
+    setAiGeneratedPlan(plan);
+    localStorage.setItem(`zeno_ai_diet_plan_${userId}_${dateStr}`, JSON.stringify(plan));
+  };
+
+  // LOCAL STANDARD MATH: Calorie & Macro Targets
   const calculateLocalDietTargets = async (dateStr: string, paceOverride?: 'light' | 'optimal' | 'aggressive') => {
     const pace = paceOverride || transformationPace;
 
@@ -296,6 +393,8 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   };
 
   const fetchFoodLogs = async (dateStr: string) => {
+    const localLogs = getLocalDailyLogs(dateStr);
+
     const { data } = await supabase
       .from('food_logs')
       .select('*')
@@ -303,11 +402,13 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       .eq('log_date', dateStr)
       .order('created_at', { ascending: true });
 
-    if (data) {
-      const sanitized: FoodLogItem[] = data.map((item) => ({
+    let dbLogs: FoodLogItem[] = [];
+    if (data && data.length > 0) {
+      dbLogs = data.map((item) => ({
         id: item.id,
         log_date: item.log_date,
         meal_slot: item.meal_slot || 'Breakfast',
+        time_consumed: item.time_consumed || '',
         food_name: item.food_name,
         unit_type: (item.unit_type === 'grams' || item.unit_type === 'ml') ? item.unit_type : 'count',
         portion_value: Number(item.portion_value || item.servings_count || 1),
@@ -317,10 +418,17 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         fat_g: Number(item.fat_g) || 0,
         fiber_g: Number(item.fiber_g) || 0,
       }));
-      setFoodLogs(sanitized);
-    } else {
-      setFoodLogs([]);
     }
+
+    const mergedMap = new Map<string, FoodLogItem>();
+    [...localLogs, ...dbLogs].forEach((item) => {
+      const key = item.id || `${item.meal_slot}_${item.food_name.trim().toLowerCase()}_${item.portion_value}`;
+      mergedMap.set(key, item);
+    });
+
+    const finalLogs = Array.from(mergedMap.values());
+    setFoodLogs(finalLogs);
+    saveLocalDailyLogs(dateStr, finalLogs);
   };
 
   const fetchCompulsoryChecklist = async (dateStr: string) => {
@@ -360,6 +468,174 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }
   };
 
+  // AI FULL-DAY DIET PREPARATION ENGINE
+  const handleGenerateAiDietPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsGeneratingAiDiet(true);
+
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        setShowSubscriptionModal(true);
+        setIsGeneratingAiDiet(false);
+        return;
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Create a complete, realistic 1-day meal plan for a user with targets:
+      - Calories: ${targets.daily_calories} kcal
+      - Protein: ${targets.protein_grams}g | Carbs: ${targets.carbs_grams}g | Fat: ${targets.fat_grams}g | Fiber: ${targets.fiber_grams}g
+      - Food Preferences: "${foodPreferences}"
+      - Schedule: Wake Up at ${wakeTime}, Bed/Rest at ${bedTime}
+
+      Generate 4 to 6 scheduled meals distributed between ${wakeTime} and ${bedTime}.
+      Return ONLY a JSON array of objects:
+      [
+        {
+          "meal_slot": "Breakfast" | "Morning Snack" | "Lunch" | "Afternoon Snack" | "Pre-Workout" | "Post-Workout" | "Dinner",
+          "time_consumed": "HH:MM",
+          "food_name": "clean descriptive name",
+          "portion_desc": "e.g. 2 Idlys + 1 Bowl Sambar / 150g Rice",
+          "unit_type": "count" | "grams" | "ml",
+          "portion_value": number,
+          "calories": integer,
+          "protein_g": number,
+          "carbs_g": number,
+          "fat_g": number,
+          "fiber_g": number
+        }
+      ]`;
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
+
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+
+      const arrayMatch = cleanText.match(/\[[\s\S]*\]/);
+      if (arrayMatch) {
+        const parsedList: GeneratedAiMeal[] = JSON.parse(arrayMatch[0]).map((m: any, idx: number) => ({
+          ...m,
+          id: `ai-meal-${idx}-${Date.now()}`,
+          is_logged: false,
+        }));
+
+        saveCachedAiPlan(selectedDate, parsedList);
+        setShowAiDietWizard(false);
+      }
+    } catch (err) {
+      console.error('AI Diet Plan Generation Error:', err);
+    } finally {
+      setIsGeneratingAiDiet(false);
+    }
+  };
+
+  // ONE-CLICK ACHIVE & LOG MEAL FROM AI PLAN
+  const handleLogAiPlanMeal = async (meal: GeneratedAiMeal) => {
+    if (meal.is_logged) return;
+
+    const payload: FoodLogItem = {
+      log_date: selectedDate,
+      meal_slot: meal.meal_slot,
+      time_consumed: meal.time_consumed,
+      food_name: meal.food_name,
+      unit_type: meal.unit_type || 'count',
+      portion_value: meal.portion_value || 1,
+      calories: Math.round(Number(meal.calories) || 0),
+      protein_g: Number(meal.protein_g) || 0,
+      carbs_g: Number(meal.carbs_g) || 0,
+      fat_g: Number(meal.fat_g) || 0,
+      fiber_g: Number(meal.fiber_g) || 0,
+    };
+
+    const updatedLogs = [...foodLogs, payload];
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
+
+    const updatedPlan = aiGeneratedPlan.map((m) =>
+      m.id === meal.id ? { ...m, is_logged: true } : m
+    );
+    saveCachedAiPlan(selectedDate, updatedPlan);
+
+    const dbPayload = {
+      user_id: userId,
+      ...payload,
+      servings_count: payload.portion_value,
+      weight_grams: payload.unit_type === 'grams' ? payload.portion_value : 100,
+    };
+
+    await supabase.from('food_logs').insert(dbPayload);
+  };
+
+  // REQUEST MEAL ALTERNATE SWAP
+  const handleSwapAiMeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!swapMealItem) return;
+
+    setIsSwappingMeal(true);
+
+    try {
+      const apiKey = getApiKey();
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Provide 1 healthier alternate for meal item:
+      - Current Meal: "${swapMealItem.food_name}" (${swapMealItem.calories} kcal, ${swapMealItem.protein_g}g P)
+      - Slot: ${swapMealItem.meal_slot} at ${swapMealItem.time_consumed}
+      - User Swap Request/Constraint: "${swapReason || 'Suggest an alternative option'}"
+
+      Return ONLY JSON:
+      {
+        "meal_slot": "${swapMealItem.meal_slot}",
+        "time_consumed": "${swapMealItem.time_consumed}",
+        "food_name": "new alternative food name",
+        "portion_desc": "new portion desc",
+        "unit_type": "count" | "grams" | "ml",
+        "portion_value": number,
+        "calories": integer,
+        "protein_g": number,
+        "carbs_g": number,
+        "fat_g": number,
+        "fiber_g": number
+      }`;
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
+
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+
+      const objectMatch = cleanText.match(/\{[\s\S]*\}/);
+      if (objectMatch) {
+        const parsed = JSON.parse(objectMatch[0]);
+        const replacement: GeneratedAiMeal = {
+          ...parsed,
+          id: swapMealItem.id,
+          is_logged: false,
+        };
+
+        const updatedPlan = aiGeneratedPlan.map((m) =>
+          m.id === swapMealItem.id ? replacement : m
+        );
+        saveCachedAiPlan(selectedDate, updatedPlan);
+
+        setSwapMealItem(null);
+        setSwapPrompt('');
+      }
+    } catch (err) {
+      console.error('Meal swap error:', err);
+    } finally {
+      setIsSwappingMeal(false);
+    }
+  };
+
+  // CHECKBOX TICKING HANDLER WITH MEAL SLOT PROMPT
   const handleCompulsoryClick = (item: CompulsoryItem) => {
     const isCurrentlyDone = completedCompulsoryIds.has(item.id);
 
@@ -368,6 +644,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     } else {
       setPendingCompulsoryItem(item);
       setSelectedSlotForCompulsory('Breakfast');
+      setSelectedTimeForCompulsory(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }));
     }
   };
 
@@ -377,7 +654,9 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
     const autoLogName = `📌 ${item.item_name} (${item.portion_desc})`;
 
-    setFoodLogs((prev) => prev.filter((f) => f.food_name !== autoLogName));
+    const updatedLogs = foodLogs.filter((f) => f.food_name !== autoLogName);
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
 
     await supabase
       .from('compulsory_food_logs')
@@ -398,8 +677,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       `zeno_compulsory_logs_${userId}_${selectedDate}`,
       JSON.stringify(Array.from(updatedSet))
     );
-
-    await fetchFoodLogs(selectedDate);
   };
 
   const confirmCompulsoryLog = async () => {
@@ -415,6 +692,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     const payload: FoodLogItem = {
       log_date: selectedDate,
       meal_slot: selectedSlotForCompulsory,
+      time_consumed: selectedTimeForCompulsory || undefined,
       food_name: autoLogName,
       unit_type: item.unit_type || 'count',
       portion_value: portionVal,
@@ -425,7 +703,9 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       fiber_g: Number(item.fiber_g) || 0,
     };
 
-    setFoodLogs((prev) => [...prev, payload]);
+    const updatedLogs = [...foodLogs, payload];
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
 
     await supabase.from('compulsory_food_logs').upsert({
       user_id: userId,
@@ -441,10 +721,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       weight_grams: item.unit_type === 'grams' ? portionVal : 100,
     };
 
-    const { error } = await supabase.from('food_logs').insert(dbPayload);
-    if (error) {
-      console.error('Supabase food_logs compulsory insert error:', error);
-    }
+    await supabase.from('food_logs').insert(dbPayload);
 
     setCompletedCompulsoryIds(updatedSet);
     localStorage.setItem(
@@ -453,7 +730,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     );
 
     setPendingCompulsoryItem(null);
-    await fetchFoodLogs(selectedDate);
   };
 
   const handleAddCompulsoryItem = async (e: React.FormEvent) => {
@@ -701,13 +977,16 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     const payload: FoodLogItem = {
       log_date: selectedDate,
       meal_slot: mealSlot,
+      time_consumed: mealTime || undefined,
       food_name: foodName.trim(),
       unit_type: unitType,
       portion_value: enteredVal,
       ...nutrition,
     };
 
-    setFoodLogs((prev) => [...prev, payload]);
+    const updatedLogs = [...foodLogs, payload];
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
 
     const dbPayload = {
       user_id: userId,
@@ -716,15 +995,9 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       weight_grams: unitType === 'grams' ? enteredVal : 100,
     };
 
-    const { error } = await supabase.from('food_logs').insert(dbPayload);
+    await supabase.from('food_logs').insert(dbPayload);
     setIsLoggingFood(false);
-
-    if (error) {
-      console.error('Supabase food_logs insert error:', error);
-    } else {
-      setFoodName('');
-      await fetchFoodLogs(selectedDate);
-    }
+    setFoodName('');
   };
 
   const handleNaturalLanguageLog = async (e: React.FormEvent) => {
@@ -747,7 +1020,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     try {
       const apiKey = getApiKey();
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Parse meal description: "${naturalMealQuery.trim()}". Target Slot: ${mealSlot}.
+      const prompt = `Parse meal description: "${naturalMealQuery.trim()}". Target Slot: ${naturalMealSlot}.
       Return ONLY a JSON array of objects for all items listed:
       [
         {
@@ -803,13 +1076,16 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       });
     }
 
+    const newEntries: FoodLogItem[] = [];
+
     for (const item of parsedItemsList) {
       const uType: 'count' | 'grams' | 'ml' = (item.unit_type === 'grams' || item.unit_type === 'ml') ? item.unit_type : 'count';
       const pVal = Number(item.portion_value) || 1;
 
       const payload: FoodLogItem = {
         log_date: selectedDate,
-        meal_slot: mealSlot,
+        meal_slot: naturalMealSlot,
+        time_consumed: naturalMealTime || undefined,
         food_name: item.food_name || naturalMealQuery,
         unit_type: uType,
         portion_value: pVal,
@@ -820,7 +1096,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         fiber_g: Number(item.fiber_g) || 1,
       };
 
-      setFoodLogs((prev) => [...prev, payload]);
+      newEntries.push(payload);
 
       const dbPayload = {
         user_id: userId,
@@ -843,15 +1119,96 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       });
     }
 
+    const updatedLogs = [...foodLogs, ...newEntries];
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
+
     setNaturalMealQuery('');
     setIsParsingNaturalText(false);
-    await fetchFoodLogs(selectedDate);
   };
 
-  const deleteFoodLog = async (id: string) => {
-    setFoodLogs((prev) => prev.filter((i) => i.id !== id));
-    await supabase.from('food_logs').delete().eq('id', id);
-    await fetchFoodLogs(selectedDate);
+  const deleteFoodLog = async (itemToDelete: FoodLogItem) => {
+    const updatedLogs = foodLogs.filter((i) => {
+      if (itemToDelete.id && i.id) return i.id !== itemToDelete.id;
+      return !(i.food_name === itemToDelete.food_name && i.meal_slot === itemToDelete.meal_slot);
+    });
+
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
+
+    if (itemToDelete.id) {
+      await supabase.from('food_logs').delete().eq('id', itemToDelete.id);
+    } else {
+      await supabase
+        .from('food_logs')
+        .delete()
+        .eq('user_id', userId)
+        .eq('log_date', selectedDate)
+        .eq('meal_slot', itemToDelete.meal_slot)
+        .eq('food_name', itemToDelete.food_name);
+    }
+  };
+
+  const openEditLogModal = (item: FoodLogItem) => {
+    setEditingLogItem(item);
+    setEditMealSlot(item.meal_slot);
+    setEditMealTime(item.time_consumed || '');
+    setEditFoodName(item.food_name);
+    setEditUnitType(item.unit_type);
+    setEditPortionValue(String(item.portion_value));
+    setEditCalories(String(item.calories));
+    setEditProtein(String(item.protein_g));
+    setEditCarbs(String(item.carbs_g));
+    setEditFat(String(item.fat_g));
+    setEditFiber(String(item.fiber_g));
+  };
+
+  const handleSaveEditedLogItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLogItem) return;
+
+    const updatedItem: FoodLogItem = {
+      ...editingLogItem,
+      meal_slot: editMealSlot,
+      time_consumed: editMealTime || undefined,
+      food_name: editFoodName.trim(),
+      unit_type: editUnitType,
+      portion_value: parseFloat(editPortionValue) || 1,
+      calories: parseInt(editCalories, 10) || 0,
+      protein_g: parseFloat(editProtein) || 0,
+      carbs_g: parseFloat(editCarbs) || 0,
+      fat_g: parseFloat(editFat) || 0,
+      fiber_g: parseFloat(editFiber) || 0,
+    };
+
+    const updatedLogs = foodLogs.map((i) => {
+      if (editingLogItem.id && i.id) return i.id === editingLogItem.id ? updatedItem : i;
+      return i.food_name === editingLogItem.food_name && i.meal_slot === editingLogItem.meal_slot ? updatedItem : i;
+    });
+
+    setFoodLogs(updatedLogs);
+    saveLocalDailyLogs(selectedDate, updatedLogs);
+
+    if (editingLogItem.id) {
+      await supabase
+        .from('food_logs')
+        .update({
+          meal_slot: updatedItem.meal_slot,
+          time_consumed: updatedItem.time_consumed,
+          food_name: updatedItem.food_name,
+          unit_type: updatedItem.unit_type,
+          portion_value: updatedItem.portion_value,
+          servings_count: updatedItem.portion_value,
+          calories: updatedItem.calories,
+          protein_g: updatedItem.protein_g,
+          carbs_g: updatedItem.carbs_g,
+          fat_g: updatedItem.fat_g,
+          fiber_g: updatedItem.fiber_g,
+        })
+        .eq('id', editingLogItem.id);
+    }
+
+    setEditingLogItem(null);
   };
 
   const totals = foodLogs.reduce(
@@ -908,93 +1265,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </p>
       </div>
 
-      {/* 3. DAILY COMPULSORY FOOD INTAKE CHECKLIST */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-              <span>📌</span>
-              <span>Daily Compulsory Food Intake Checklist</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Ticking an item confirms meal slot and auto-logs pre-calculated macros into today's intake ({compulsoryCompletedCount} / {compulsoryItems.length} Completed)
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAddCompulsoryModal(true)}
-            className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
-          >
-            + Add Compulsory Item
-          </button>
-        </div>
-
-        {/* Progress Bar */}
-        {compulsoryItems.length > 0 && (
-          <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
-            <div
-              className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
-              style={{ width: `${compulsoryPct}%` }}
-            />
-          </div>
-        )}
-
-        {/* CHECKLIST GRID / EMPTY STATE */}
-        {compulsoryItems.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {compulsoryItems.map((item) => {
-              const isDone = completedCompulsoryIds.has(item.id);
-
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => handleCompulsoryClick(item)}
-                  className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer ${
-                    isDone
-                      ? 'bg-emerald-50/60 border-emerald-300 text-emerald-950'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-400'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={isDone}
-                      onChange={() => {}}
-                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
-                    />
-                    <div>
-                      <span className={`text-xs font-bold block ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
-                        {item.item_name}
-                      </span>
-                      <span className="text-[10px] font-bold text-emerald-800 block">
-                        {formatPortionValue(item.portion_value, item.unit_type)} • 🔥 {item.calories} kcal ({item.protein_g}g P)
-                      </span>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteCompulsoryItem(item.id);
-                    }}
-                    className="text-slate-300 hover:text-rose-600 text-xs font-bold p-1 cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-xs text-slate-400 py-3 text-center">
-            No compulsory food items added yet. Click "+ Add Compulsory Item" above to build your daily checklist.
-          </p>
-        )}
-      </div>
-
-      {/* 4. DAILY CALORIE & MACRO TARGETS */}
+      {/* 3. DAILY CALORIE & MACRO TARGETS + AI DIET PREPARATION WIZARD TRIGGER */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
@@ -1006,6 +1277,14 @@ export function DietTrackerTab({ userId }: { userId: string }) {
           </div>
           
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAiDietWizard(true)}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer flex items-center gap-1"
+            >
+              ⚡ AI Full-Day Diet Planner
+            </button>
+
             <span className="text-xs font-bold text-slate-500">Pace:</span>
             <select
               value={transformationPace}
@@ -1064,6 +1343,160 @@ export function DietTrackerTab({ userId }: { userId: string }) {
             </div>
           </div>
         </div>
+
+        {/* ACTIVE AI GENERATED DIET PLAN CARDS DISPLAY */}
+        {aiGeneratedPlan.length > 0 && (
+          <div className="pt-3 border-t border-slate-200/80 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                <span>📋 Active AI Diet Schedule ({selectedDate})</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAiDietWizard(true)}
+                className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+              >
+                Re-generate Schedule
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {aiGeneratedPlan.map((meal) => (
+                <div
+                  key={meal.id}
+                  className={`p-3.5 rounded-xl border transition-all space-y-2 flex flex-col justify-between ${
+                    meal.is_logged ? 'bg-emerald-50/50 border-emerald-300 opacity-70' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 bg-slate-200/70 px-2 py-0.5 rounded">
+                        {meal.meal_slot} • 🕒 {formatTo12Hour(meal.time_consumed)}
+                      </span>
+                      {meal.is_logged && (
+                        <span className="text-[10px] font-bold bg-emerald-600 text-white px-2 py-0.5 rounded">
+                          Logged ✓
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs font-bold text-slate-900 block leading-snug">{meal.food_name}</span>
+                    <span className="text-[11px] font-medium text-slate-500 block">{meal.portion_desc}</span>
+                    <span className="text-[10px] font-bold text-emerald-800 block">
+                      🔥 {meal.calories} kcal | P: {meal.protein_g}g | C: {meal.carbs_g}g | F: {meal.fat_g}g
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/60">
+                    {!meal.is_logged ? (
+                      <button
+                        type="button"
+                        onClick={() => handleLogAiPlanMeal(meal)}
+                        className="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded-lg shadow-2xs cursor-pointer transition-all text-center"
+                      >
+                        ✓ Eat & Log Meal
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-bold text-emerald-800 italic">Added to Intake</span>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setSwapMealItem(meal)}
+                      className="px-2 py-1.5 text-[11px] font-bold text-slate-600 hover:bg-slate-200/80 rounded-lg cursor-pointer"
+                      title="Request alternate meal from AI"
+                    >
+                      🔄 Swap
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 4. DAILY COMPULSORY FOOD INTAKE CHECKLIST */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+              <span>📌</span>
+              <span>Daily Compulsory Food Intake Checklist</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Ticking an item confirms meal slot/time and auto-logs pre-calculated macros into today's intake ({compulsoryCompletedCount} / {compulsoryItems.length} Completed)
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAddCompulsoryModal(true)}
+            className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
+          >
+            + Add Compulsory Item
+          </button>
+        </div>
+
+        {compulsoryItems.length > 0 && (
+          <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+            <div
+              className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
+              style={{ width: `${compulsoryPct}%` }}
+            />
+          </div>
+        )}
+
+        {compulsoryItems.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            {compulsoryItems.map((item) => {
+              const isDone = completedCompulsoryIds.has(item.id);
+
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => handleCompulsoryClick(item)}
+                  className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer ${
+                    isDone
+                      ? 'bg-emerald-50/60 border-emerald-300 text-emerald-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-400'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={isDone}
+                      onChange={() => {}}
+                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <div>
+                      <span className={`text-xs font-bold block ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
+                        {item.item_name}
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-800 block">
+                        {formatPortionValue(item.portion_value, item.unit_type)} • 🔥 {item.calories} kcal ({item.protein_g}g P)
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteCompulsoryItem(item.id);
+                    }}
+                    className="text-slate-300 hover:text-rose-600 text-xs font-bold p-1 cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400 py-3 text-center">
+            No compulsory food items added yet. Click "+ Add Compulsory Item" above to build your daily checklist.
+          </p>
+        )}
       </div>
 
       {/* 5. NATURAL LANGUAGE QUICK-LOG */}
@@ -1076,22 +1509,53 @@ export function DietTrackerTab({ userId }: { userId: string }) {
           <p className="text-xs text-slate-500 mt-0.5">Describe your meal in plain English (e.g. "2 scoops whey protein in 300ml milk" or "200g cooked rice")</p>
         </div>
 
-        <form onSubmit={handleNaturalLanguageLog} className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            required
-            placeholder="e.g. 2 boiled eggs, 1 scoop whey protein, 250ml milk"
-            value={naturalMealQuery}
-            onChange={(e) => setNaturalMealQuery(e.target.value)}
-            className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
-          />
-          <button
-            type="submit"
-            disabled={isParsingNaturalText}
-            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
-          >
-            {isParsingNaturalText ? 'AI Parsing...' : '⚡ Quick Log Meal'}
-          </button>
+        <form onSubmit={handleNaturalLanguageLog} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                Meal Slot
+              </label>
+              <select
+                value={naturalMealSlot}
+                onChange={(e) => setNaturalMealSlot(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+              >
+                {MEAL_SLOTS.map((slot) => (
+                  <option key={slot} value={slot}>{slot}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                Meal Time (Optional)
+              </label>
+              <input
+                type="time"
+                value={naturalMealTime}
+                onChange={(e) => setNaturalMealTime(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              required
+              placeholder="e.g. 2 Idiyappam, 1 Sambar Vada, 2 Utthapam"
+              value={naturalMealQuery}
+              onChange={(e) => setNaturalMealQuery(e.target.value)}
+              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
+            />
+            <button
+              type="submit"
+              disabled={isParsingNaturalText}
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+            >
+              {isParsingNaturalText ? 'AI Parsing...' : '⚡ Quick Log Meal'}
+            </button>
+          </div>
         </form>
       </div>
 
@@ -1114,7 +1578,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         )}
 
         <form onSubmit={handleAddFood} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
                 Meal Slot *
@@ -1125,11 +1589,21 @@ export function DietTrackerTab({ userId }: { userId: string }) {
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
               >
                 {MEAL_SLOTS.map((slot) => (
-                  <option key={slot} value={slot}>
-                    {slot}
-                  </option>
+                  <option key={slot} value={slot}>{slot}</option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                Meal Time (Optional)
+              </label>
+              <input
+                type="time"
+                value={mealTime}
+                onChange={(e) => setMealTime(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+              />
             </div>
 
             <div>
@@ -1139,7 +1613,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
               <input
                 type="text"
                 required
-                placeholder="e.g. Whey / Eggs / Rice / Milk"
+                placeholder="e.g. Whey / Eggs / Rice"
                 value={foodName}
                 onChange={(e) => setFoodName(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
@@ -1161,22 +1635,22 @@ export function DietTrackerTab({ userId }: { userId: string }) {
                 }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
               >
-                <option value="count">Count / Servings (Eggs, Scoops, Idlys)</option>
-                <option value="grams">Weight in Grams (Rice, Chicken, Oats)</option>
-                <option value="ml">Volume in ML (Milk, Juice, Water)</option>
+                <option value="count">Count / Servings</option>
+                <option value="grams">Grams (g)</option>
+                <option value="ml">Milliliters (ml)</option>
               </select>
             </div>
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                {unitType === 'count' ? 'Quantity (Count / Scoops)' : unitType === 'grams' ? 'Weight (Grams)' : 'Volume (ML)'} *
+                Quantity *
               </label>
               <input
                 type="number"
                 step="any"
                 min="0"
                 required
-                placeholder={unitType === 'count' ? 'e.g. 2' : unitType === 'grams' ? 'e.g. 150' : 'e.g. 250'}
+                placeholder="Value"
                 value={portionValue}
                 onChange={(e) => setPortionValue(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
@@ -1223,7 +1697,14 @@ export function DietTrackerTab({ userId }: { userId: string }) {
                       className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3"
                     >
                       <div>
-                        <span className="text-sm font-bold text-slate-900 block">{item.food_name}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900">{item.food_name}</span>
+                          {item.time_consumed && (
+                            <span className="text-[10px] font-bold bg-slate-200 text-slate-700 px-2 py-0.5 rounded">
+                              🕒 {formatTo12Hour(item.time_consumed)}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex flex-wrap items-center gap-2 mt-0.5">
                           <span className="text-[10px] font-bold text-slate-600 bg-slate-200/70 px-2 py-0.5 rounded">
                             {formatPortionValue(item.portion_value, item.unit_type)}
@@ -1234,14 +1715,23 @@ export function DietTrackerTab({ userId }: { userId: string }) {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span className="text-xs font-black text-slate-900">{item.calories} kcal</span>
+                        
                         <button
                           type="button"
-                          onClick={() => item.id && deleteFoodLog(item.id)}
-                          className="text-xs font-bold text-rose-500 hover:text-rose-700 px-1.5 py-1 hover:bg-rose-50 rounded cursor-pointer"
+                          onClick={() => openEditLogModal(item)}
+                          className="text-xs font-bold text-slate-600 hover:text-slate-900 px-2 py-1 hover:bg-slate-200/80 rounded cursor-pointer"
                         >
-                          ✕
+                          Edit
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => deleteFoodLog(item)}
+                          className="text-xs font-bold text-rose-500 hover:text-rose-700 px-2 py-1 hover:bg-rose-50 rounded cursor-pointer"
+                        >
+                          Delete
                         </button>
                       </div>
                     </div>
@@ -1258,12 +1748,142 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
       </div>
 
-      {/* MODAL 1: CONFIRM MEAL SLOT BEFORE LOGGING COMPULSORY ITEM */}
+      {/* MODAL 1: AI FULL-DAY DIET PREPARATION WIZARD */}
+      {showAiDietWizard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="border-b border-slate-100 pb-2">
+              <h3 className="text-lg font-black text-slate-900">
+                ⚡ AI Full-Day Diet Preparation Wizard
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Generate a tailored 1-day meal plan mapped to your wake/rest hours and calorie goal.
+              </p>
+            </div>
+
+            <form onSubmit={handleGenerateAiDietPlan} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Target Food Preferences & Categories *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. South Indian, Veg, High Protein, Simple Home Food"
+                  value={foodPreferences}
+                  onChange={(e) => setFoodPreferences(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Wake-Up Time *
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={wakeTime}
+                    onChange={(e) => setWakeTime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Bed / Rest Time *
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={bedTime}
+                    onChange={(e) => setBedTime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1">
+                <span className="font-bold text-slate-700 block">Current Daily Target Constraints:</span>
+                <span className="font-bold text-emerald-800 block">
+                  🔥 {targets.daily_calories} kcal | Protein: {targets.protein_grams}g | Carbs: {targets.carbs_grams}g
+                </span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowAiDietWizard(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isGeneratingAiDiet}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isGeneratingAiDiet ? 'AI Generating Diet Plan...' : '⚡ Generate 1-Day Plan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: REQUEST MEAL ALTERNATE SWAP */}
+      {swapMealItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+            <div className="border-b border-slate-100 pb-2">
+              <h3 className="text-base font-black text-slate-900">Request Meal Alternate</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Swapping: <strong>{swapMealItem.food_name}</strong> ({swapMealItem.calories} kcal)
+              </p>
+            </div>
+
+            <form onSubmit={handleSwapAiMeal} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Why do you need a swap? / Preferred Substitute
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Don't have eggs / Want a quick liquid meal instead"
+                  value={swapReason}
+                  onChange={(e) => setSwapPrompt(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setSwapMealItem(null)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSwappingMeal}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isSwappingMeal ? 'AI Swapping Meal...' : '🔄 Generate Alternate'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: CONFIRM MEAL SLOT & TIME BEFORE LOGGING COMPULSORY ITEM */}
       {pendingCompulsoryItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
           <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
             <div className="border-b border-slate-100 pb-2">
-              <h3 className="text-base font-black text-slate-900">Confirm Meal Slot</h3>
+              <h3 className="text-base font-black text-slate-900">Confirm Meal Details</h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Logging: <strong>{pendingCompulsoryItem.item_name}</strong> ({pendingCompulsoryItem.portion_desc})
               </p>
@@ -1273,21 +1893,33 @@ export function DietTrackerTab({ userId }: { userId: string }) {
               🔥 {pendingCompulsoryItem.calories} kcal | P: {pendingCompulsoryItem.protein_g}g | C: {pendingCompulsoryItem.carbs_g}g | F: {pendingCompulsoryItem.fat_g}g
             </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                Which Meal Slot? *
-              </label>
-              <select
-                value={selectedSlotForCompulsory}
-                onChange={(e) => setSelectedSlotForCompulsory(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
-              >
-                {MEAL_SLOTS.map((slot) => (
-                  <option key={slot} value={slot}>
-                    {slot}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Which Meal Slot? *
+                </label>
+                <select
+                  value={selectedSlotForCompulsory}
+                  onChange={(e) => setSelectedSlotForCompulsory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                >
+                  {MEAL_SLOTS.map((slot) => (
+                    <option key={slot} value={slot}>{slot}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Meal Time (Optional)
+                </label>
+                <input
+                  type="time"
+                  value={selectedTimeForCompulsory}
+                  onChange={(e) => setSelectedTimeForCompulsory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -1310,7 +1942,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         </div>
       )}
 
-      {/* MODAL 2: ADD COMPULSORY ITEM (NATURAL LANGUAGE OR FORM) */}
+      {/* MODAL 4: ADD COMPULSORY ITEM (NATURAL LANGUAGE OR FORM) */}
       {showAddCompulsoryModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
@@ -1425,6 +2057,214 @@ export function DietTrackerTab({ userId }: { userId: string }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: EDIT LOGGED INTAKE ITEM */}
+      {editingLogItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+            <h3 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-2">
+              Edit Logged Food Item
+            </h3>
+
+            <form onSubmit={handleSaveEditedLogItem} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Meal Slot *
+                  </label>
+                  <select
+                    value={editMealSlot}
+                    onChange={(e) => setEditMealSlot(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                  >
+                    {MEAL_SLOTS.map((slot) => (
+                      <option key={slot} value={slot}>{slot}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Time (Optional)
+                  </label>
+                  <input
+                    type="time"
+                    value={editMealTime}
+                    onChange={(e) => setEditMealTime(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Food Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editFoodName}
+                  onChange={(e) => setEditFoodName(e.target.value)}
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Unit Mode *
+                  </label>
+                  <select
+                    value={editUnitType}
+                    onChange={(e) => setEditUnitType(e.target.value as any)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                  >
+                    <option value="count">Count / Servings</option>
+                    <option value="grams">Grams (g)</option>
+                    <option value="ml">Milliliters (ml)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Quantity / Portion *
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editPortionValue}
+                    onChange={(e) => setEditPortionValue(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase">Calories</label>
+                  <input
+                    type="number"
+                    value={editCalories}
+                    onChange={(e) => setEditCalories(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase">Protein (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={editProtein}
+                    onChange={(e) => setEditProtein(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase">Carbs (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={editCarbs}
+                    onChange={(e) => setEditCarbs(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase">Fat (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={editFat}
+                    onChange={(e) => setEditFat(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase">Fiber (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={editFiber}
+                    onChange={(e) => setEditFiber(e.target.value)}
+                    className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingLogItem(null)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: ZENO PRO SUBSCRIPTION / AI LIMIT MODAL */}
+      {showSubscriptionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-7 shadow-2xl space-y-5 text-center">
+            <div className="inline-flex items-center justify-center w-14 h-14 bg-emerald-100 rounded-2xl text-3xl">
+              🚀
+            </div>
+
+            <div className="space-y-1">
+              <h3 className="text-xl font-black text-slate-900">
+                Daily AI Access Limit Reached
+              </h3>
+              <p className="text-xs text-slate-500 font-medium">
+                Your daily free Gemini AI quota is temporarily exhausted. Upgrade to Zeno Pro for unlimited AI diet generation, meal swaps, and real-time macro analysis.
+              </p>
+            </div>
+
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-left space-y-2 text-xs font-bold text-slate-700">
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-600">✓</span> Unlimited AI 1-Day Meal Plan Generations
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-600">✓</span> Instant Natural Language Quick-Log
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-600">✓</span> Priority Response Speed & Zero Quota Delays
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  alert('Subscription checkout portal coming soon!');
+                  setShowSubscriptionModal(false);
+                }}
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer"
+              >
+                Upgrade to Zeno Pro Unlimited
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSubscriptionModal(false)}
+                className="w-full py-2.5 text-xs font-bold text-slate-500 hover:text-slate-800 transition-all cursor-pointer"
+              >
+                Continue with Local Mode
+              </button>
+            </div>
           </div>
         </div>
       )}
