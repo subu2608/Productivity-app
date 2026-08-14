@@ -8,7 +8,7 @@ export interface UserProfile {
   current_weight_kg: number;
   target_weight_kg: number;
   target_pace: 'steady' | 'optimal' | 'aggressive';
-  primary_goal: 'weight_loss' | 'muscle_gain' | 'habit_building' | 'general_fitness';
+  primary_goals: string[]; // Changed from single string to string array
   ai_tone: 'supportive' | 'strict' | 'analytical' | 'casual';
   onboarding_completed: boolean;
 }

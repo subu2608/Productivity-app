@@ -23,6 +23,12 @@ interface WorkoutLibraryItem {
   category: string;
 }
 
+interface SetRow {
+  set_number: number;
+  reps: number;
+  weight_kg: number;
+}
+
 interface DailyWorkoutItem {
   id?: string;
   log_date: string;
@@ -34,6 +40,14 @@ interface DailyWorkoutItem {
   duration_mins?: number;
   calories_burned: number;
   is_completed: boolean;
+}
+
+interface CompulsoryWorkoutItem {
+  id: string;
+  workout_name: string;
+  category: string;
+  target_details: string;
+  calories_burned: number;
 }
 
 interface GeneratedExercise {
@@ -54,7 +68,6 @@ interface GeneratedDayPlan {
   sessions: GeneratedSession[];
 }
 
-// Exponential Backoff Helper for Gemini API Quota Management
 const callGeminiWithRetry = async <T,>(
   apiCall: () => Promise<T>,
   retries = 2,
@@ -81,50 +94,62 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     new Date().toISOString().split('T')[0]
   );
 
-  // Body Metrics State
+  // 1. Body Metrics State
   const [latestMetric, setLatestMetric] = useState<BodyMetricRecord | null>(null);
-  const [, setMetricHistory] = useState<BodyMetricRecord[]>([]);
-  const [heightCm, setHeightCm] = useState<string>('');
-  const [weightKg, setWeightKg] = useState<string>('');
-  const [dob, setDob] = useState<string>('');
+  const [metricHistory, setMetricHistory] = useState<BodyMetricRecord[]>([]);
+  const [showHistoryExpansion, setShowHistoryExpansion] = useState<boolean>(false);
+  const [metricLogDate, setMetricLogDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [heightCm, setHeightCm] = useState<string>('175');
+  const [weightKg, setWeightKg] = useState<string>('80');
+  const [targetWeightCustom, setTargetWeightCustom] = useState<string>('72');
+  const [dob, setDob] = useState<string>('1998-01-01');
   const [transformationPace, setTransformationPace] = useState<'light' | 'optimal' | 'aggressive'>('optimal');
   const [showMetricForm, setShowMetricForm] = useState<boolean>(false);
 
-  // Normal Weight Range calculated state
+  // Healthy Ranges
   const [normalWeightMin, setNormalWeightMin] = useState<number>(0);
   const [normalWeightMax, setNormalWeightMax] = useState<number>(0);
 
-  // AI Intelligence Features
-  const [progressiveOverloadTip, setProgressiveOverloadTip] = useState<string | null>(null);
-  const [recoveryAlert, setRecoveryAlert] = useState<{ status: 'Optimal' | 'Warning'; message: string } | null>(null);
-  const [isCheckingRecovery, setIsCheckingRecovery] = useState<boolean>(false);
+  // 2. Multi-Set State for Weight Lifted
+  const [setRows, setSetRows] = useState<SetRow[]>([
+    { set_number: 1, reps: 12, weight_kg: 40 },
+    { set_number: 2, reps: 10, weight_kg: 45 },
+    { set_number: 3, reps: 8, weight_kg: 50 },
+  ]);
 
-  // AI Workout Generator Inputs & State
+  // 3. AI Generated Weekly Schedule State with Date Range (From - To)
   const [activeSubTab, setActiveSubTab] = useState<'tracker' | 'ai_plan'>('tracker');
+  const [planFromDate, setPlanFromDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [planToDate, setPlanToDate] = useState<string>(
+    new Date(Date.now() + 6 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+  );
   const [workoutLocation, setWorkoutLocation] = useState<'Gym' | 'Home'>('Gym');
   const [dailyFrequency, setDailyFrequency] = useState<'1 time' | '2 times'>('1 time');
-  const [workoutFocus, setWorkoutFocus] = useState<string>('Fat Loss & Muscle Retention');
+  const [workoutFocus, setWorkoutFocus] = useState<string>('Hypertrophy & Fat Loss');
   const [isGeneratingPlan, setIsGeneratingPlan] = useState<boolean>(false);
   const [aiWeeklyPlan, setAiWeeklyPlan] = useState<GeneratedDayPlan[]>([]);
   const [modifyingExId, setModifyingExId] = useState<string | null>(null);
 
-  // Workout Library
+  // 4. Daily Compulsory Workout Protocol State
+  const [compulsoryWorkouts, setCompulsoryWorkouts] = useState<CompulsoryWorkoutItem[]>([]);
+  const [completedCompulsoryIds, setCompletedCompulsoryIds] = useState<Set<string>>(new Set());
+  const [showAddCompulsoryModal, setShowAddCompulsoryModal] = useState<boolean>(false);
+  const [newCompulsoryName, setNewCompulsoryName] = useState<string>('');
+  const [newCompulsoryCategory, setNewCompulsoryCategory] = useState<string>('Strength');
+  const [newCompulsoryDetails, setNewCompulsoryDetails] = useState<string>('50 Reps');
+  const [isCalculatingBurn, setIsCalculatingBurn] = useState<boolean>(false);
+
+  // Workout Library & Daily Workouts
   const [workoutLibrary, setWorkoutLibrary] = useState<WorkoutLibraryItem[]>([]);
   const [showNewLibraryModal, setShowNewLibraryModal] = useState<boolean>(false);
   const [newLibName, setNewLibName] = useState<string>('');
   const [newLibCategory, setNewLibCategory] = useState<string>('Strength');
 
-  // Daily Workouts & Targets
   const [dailyWorkouts, setDailyWorkouts] = useState<DailyWorkoutItem[]>([]);
   const [targetBurnCals, setTargetBurnCals] = useState<number>(550);
-
-  // Workout Log Form State
   const [selectedLibraryName, setSelectedLibraryName] = useState<string>('');
   const [workoutCategory, setWorkoutCategory] = useState<string>('Strength');
-  const [sets, setSets] = useState<string>('3');
-  const [repsPerSet, setRepsPerSet] = useState<string>('12');
-  const [weightLifted, setWeightLifted] = useState<string>('0');
-  const [durationMins, setDurationMins] = useState<string>('15');
+  const [durationMins, setDurationMins] = useState<string>('20');
 
   const getApiKey = () => {
     return (
@@ -144,34 +169,17 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
   useEffect(() => {
     fetchDailyWorkouts(selectedDate);
+    fetchCompulsoryWorkouts(selectedDate);
     fetchDailyCalorieTarget(selectedDate);
-    loadCachedRecoveryStatus(selectedDate);
   }, [selectedDate, userId]);
 
-  // LOCAL DATA CACHING: Load AI Plan & Recovery Status from LocalStorage
   const loadCachedWeeklyPlan = () => {
     const cached = localStorage.getItem(`zeno_ai_plan_${userId}`);
     if (cached) {
       try {
         setAiWeeklyPlan(JSON.parse(cached));
-      } catch (e) {
-        console.error('Plan cache parse error', e);
-      }
-    }
-  };
-
-  const loadCachedRecoveryStatus = (dateStr: string) => {
-    const cachedAlert = localStorage.getItem(`zeno_recovery_${userId}_${dateStr}`);
-    const cachedTip = localStorage.getItem(`zeno_overload_${userId}_${dateStr}`);
-    if (cachedAlert) {
-      try {
-        setRecoveryAlert(JSON.parse(cachedAlert));
       } catch (e) {}
-    } else {
-      setRecoveryAlert(null);
     }
-    if (cachedTip) setProgressiveOverloadTip(cachedTip);
-    else setProgressiveOverloadTip(null);
   };
 
   const fetchWorkoutLibrary = async () => {
@@ -189,8 +197,9 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       const defaultWorkouts = [
         { user_id: userId, name: 'Bench Press', category: 'Strength' },
         { user_id: userId, name: 'Barbell Squats', category: 'Strength' },
+        { user_id: userId, name: 'Deadlift', category: 'Strength' },
         { user_id: userId, name: 'Treadmill Run', category: 'Cardio' },
-        { user_id: userId, name: 'Burpee Circuit', category: 'HIIT' },
+        { user_id: userId, name: 'Burpee HIIT', category: 'HIIT' },
       ];
       await supabase.from('workout_library').insert(defaultWorkouts);
       fetchWorkoutLibrary();
@@ -210,6 +219,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       setLatestMetric(data);
       setHeightCm(String(data.height_cm));
       setWeightKg(String(data.weight_kg));
+      setTargetWeightCustom(String(data.target_weight_kg || 70));
       setDob(data.dob);
       if (data.target_calorie_burn) {
         setTargetBurnCals(data.target_calorie_burn);
@@ -256,43 +266,109 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
-  // ON-DEMAND TRIGGER ONLY: User must explicitly click "Evaluate Recovery" button
-  const checkRecoveryAndOverloadStatus = async () => {
-    setIsCheckingRecovery(true);
+  // DAILY COMPULSORY WORKOUT PROTOCOL FETCH & SYNC
+  const fetchCompulsoryWorkouts = async (dateStr: string) => {
+    const { data: items } = await supabase
+      .from('compulsory_workout_items')
+      .select('*')
+      .eq('user_id', userId);
+
+    const activeList = items || [];
+    setCompulsoryWorkouts(activeList);
+
+    const { data: logs } = await supabase
+      .from('compulsory_workout_logs')
+      .select('item_id')
+      .eq('user_id', userId)
+      .eq('log_date', dateStr)
+      .eq('is_completed', true);
+
+    if (logs) {
+      setCompletedCompulsoryIds(new Set(logs.map((l) => l.item_id)));
+    } else {
+      setCompletedCompulsoryIds(new Set());
+    }
+  };
+
+  // TICK/UNTICK COMPULSORY ITEM: AUTO-LOGS CALORIES & UPDATES LOGGED INTAKE
+  const toggleCompulsoryWorkout = async (item: CompulsoryWorkoutItem) => {
+    const isDone = completedCompulsoryIds.has(item.id);
+    const updatedSet = new Set(completedCompulsoryIds);
+    const autoLogName = `📌 ${item.workout_name} (${item.target_details})`;
+
+    if (isDone) {
+      updatedSet.delete(item.id);
+      setDailyWorkouts((prev) => prev.filter((w) => w.workout_name !== autoLogName));
+
+      await supabase
+        .from('compulsory_workout_logs')
+        .delete()
+        .eq('user_id', userId)
+        .eq('item_id', item.id)
+        .eq('log_date', selectedDate);
+
+      await supabase
+        .from('daily_workout_logs')
+        .delete()
+        .eq('user_id', userId)
+        .eq('log_date', selectedDate)
+        .eq('workout_name', autoLogName);
+    } else {
+      updatedSet.add(item.id);
+
+      const payload: DailyWorkoutItem = {
+        log_date: selectedDate,
+        workout_name: autoLogName,
+        category: item.category,
+        sets: 1,
+        reps_per_set: item.target_details,
+        weight_lifted_kg: 0,
+        duration_mins: 15,
+        calories_burned: item.calories_burned,
+        is_completed: true,
+      };
+
+      setDailyWorkouts((prev) => [...prev, payload]);
+
+      await supabase.from('compulsory_workout_logs').upsert({
+        user_id: userId,
+        item_id: item.id,
+        log_date: selectedDate,
+        is_completed: true,
+      });
+
+      await supabase.from('daily_workout_logs').insert({
+        user_id: userId,
+        ...payload,
+      });
+    }
+
+    setCompletedCompulsoryIds(updatedSet);
+    await fetchDailyWorkouts(selectedDate);
+  };
+
+  // ADD COMPULSORY WORKOUT WITH GEMINI AI MODERATE CALORIE BURN ESTIMATION
+  const handleAddCompulsoryWorkoutItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCompulsoryName.trim()) return;
+
+    setIsCalculatingBurn(true);
+
+    const userW = latestMetric?.weight_kg || 75;
+    let estimatedBurn = 80;
 
     try {
       const apiKey = getApiKey();
-      if (!apiKey) {
-        setIsCheckingRecovery(false);
-        alert('API Key Missing');
-        return;
-      }
-
-      const [{ data: workouts }, { data: sleepLog }] = await Promise.all([
-        supabase.from('daily_workout_logs').select('*').eq('user_id', userId).eq('log_date', selectedDate),
-        supabase.from('daily_logs').select('sleep_hours').eq('user_id', userId).eq('log_date', selectedDate).maybeSingle(),
-      ]);
-
-      const totalBurn = (workouts || []).reduce((acc, w) => acc + (w.calories_burned || 0), 0);
-      const sleep = sleepLog?.sleep_hours || 7.5;
-
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Analyze workout volume & recovery for date ${selectedDate}:
-      - Total Calorie Burn Logged: ${totalBurn} kcal
-      - Sleep Duration Logged: ${sleep} hours
-      - Target Calorie Burn: ${targetBurnCals} kcal
+      const prompt = `Estimate the realistic, moderate calorie burn for a daily workout task:
+- Exercise/Movement: "${newCompulsoryName.trim()}"
+- Target Volume/Reps: "${newCompulsoryDetails.trim()}"
+- Category: "${newCompulsoryCategory}"
+- User Body Weight: ${userW} kg
+- Note: The user completes these sets/reps intermittently throughout the day with rest periods (non-continuous pacing). Provide a realistic, moderate total calorie burn integer estimate.
 
-      Tasks:
-      1. Determine Overtraining / Recovery status ("Optimal" or "Warning").
-      2. Write a 1-sentence recovery recommendation.
-      3. Recommend a progressive overload target for tomorrow's strength workout.
-
-      Return ONLY a JSON object:
-      {
-        "status": "Optimal" | "Warning",
-        "recovery_message": "string",
-        "progressive_overload_tip": "string"
-      }`;
+Return ONLY JSON:
+{"calories_burned": integer}`;
 
       const response = await callGeminiWithRetry(() =>
         ai.models.generateContent({
@@ -301,69 +377,80 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         })
       );
 
-      let text = response.text || '';
-      text = text.replace(/```json/g, '').replace(/```/g, '').trim();
-      const match = text.match(/\{[\s\S]*\}/);
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
 
-      if (match) {
-        const parsed = JSON.parse(match[0]);
-        const alertObj = {
-          status: parsed.status === 'Warning' ? ('Warning' as const) : ('Optimal' as const),
-          message: parsed.recovery_message,
-        };
-        setRecoveryAlert(alertObj);
-        setProgressiveOverloadTip(parsed.progressive_overload_tip);
-
-        // Cache result locally
-        localStorage.setItem(`zeno_recovery_${userId}_${selectedDate}`, JSON.stringify(alertObj));
-        localStorage.setItem(`zeno_overload_${userId}_${selectedDate}`, parsed.progressive_overload_tip);
+      const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        estimatedBurn = parseInt(parsed.calories_burned, 10) || 80;
       }
-    } catch (err: any) {
-      console.error('AI Recovery Check fallback:', err);
-      // Fallback response without API quota consumption
-      const fallbackAlert = {
-        status: 'Optimal' as const,
-        message: 'Recovery balanced based on logged workout volume and rest.',
-      };
-      setRecoveryAlert(fallbackAlert);
-      setProgressiveOverloadTip('Increase weight by +2.5kg or add +2 reps on primary compound lifts.');
-    } finally {
-      setIsCheckingRecovery(false);
+    } catch (err) {
+      console.error('AI Compulsory Workout burn estimation fallback:', err);
+      estimatedBurn = newCompulsoryCategory === 'Cardio' ? 120 : 75;
     }
+
+    const payload = {
+      user_id: userId,
+      workout_name: newCompulsoryName.trim(),
+      category: newCompulsoryCategory,
+      target_details: newCompulsoryDetails.trim(),
+      calories_burned: estimatedBurn,
+    };
+
+    const { data } = await supabase
+      .from('compulsory_workout_items')
+      .insert(payload)
+      .select()
+      .single();
+
+    if (data) {
+      setCompulsoryWorkouts([...compulsoryWorkouts, data]);
+    }
+
+    setNewCompulsoryName('');
+    setNewCompulsoryDetails('50 Reps');
+    setIsCalculatingBurn(false);
+    setShowAddCompulsoryModal(false);
   };
 
-  // HANDLE STANDARD MATH LOCALLY: BMI, Body Fat %, Target Weight, and Calorie Target
+  const handleDeleteCompulsoryWorkout = async (id: string) => {
+    await supabase.from('compulsory_workout_items').delete().eq('id', id);
+    fetchCompulsoryWorkouts(selectedDate);
+  };
+
+  // SAVE BASELINE WITH USER'S LOG DATE & CUSTOM TARGET WEIGHT
   const handleSaveBodyMetrics = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!heightCm || !weightKg || !dob) return;
 
     const hM = parseFloat(heightCm) / 100;
     const w = parseFloat(weightKg);
+    const targetW = parseFloat(targetWeightCustom) || parseFloat((22 * hM * hM).toFixed(1));
+
     const minW = parseFloat((18.5 * hM * hM).toFixed(1));
     const maxW = parseFloat((24.9 * hM * hM).toFixed(1));
-    
     setNormalWeightMin(minW);
     setNormalWeightMax(maxW);
 
-    // Exact Local Physiological Formulas
     const bmiVal = parseFloat((w / (hM * hM)).toFixed(1));
     const birthYear = new Date(dob).getFullYear() || 1998;
     const age = new Date().getFullYear() - birthYear;
-    
-    // Deurenberg Body Fat Formula Approximation
+
     const estimatedBodyFat = parseFloat(Math.max(8, Math.min(45, (1.20 * bmiVal) + (0.23 * age) - 16.2)).toFixed(1));
-    const targetWeightVal = parseFloat((22 * hM * hM).toFixed(1));
-    const targetBurnVal = transformationPace === 'light' ? 400 : transformationPace === 'aggressive' ? 750 : 550;
+
+    const paceMultiplier = transformationPace === 'light' ? 400 : transformationPace === 'aggressive' ? 750 : 550;
+    const targetBurnVal = Math.round(paceMultiplier * (w / 75));
 
     const payload = {
       user_id: userId,
-      log_date: selectedDate,
+      log_date: metricLogDate,
       height_cm: parseFloat(heightCm),
-      weight_kg: parseFloat(weightKg),
+      weight_kg: w,
       dob: dob,
       bmi: bmiVal,
       body_fat_pct: estimatedBodyFat,
-      target_weight_kg: targetWeightVal,
+      target_weight_kg: targetW,
       target_calorie_burn: targetBurnVal,
     };
 
@@ -371,9 +458,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       .from('body_metrics')
       .upsert(payload, { onConflict: 'user_id,log_date' });
 
-    if (error) {
-      alert(`Error saving metrics: ${error.message}`);
-    } else {
+    if (!error) {
       setShowMetricForm(false);
       setTargetBurnCals(targetBurnVal);
       fetchLatestBodyMetrics();
@@ -381,7 +466,36 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
-  // HANDLE STANDARD MATH LOCALLY: Workout Calorie Burn Estimation (MET Table)
+  const deleteMetricRecord = async (id: string) => {
+    if (!window.confirm('Delete this baseline metric log?')) return;
+    await supabase.from('body_metrics').delete().eq('id', id);
+    fetchLatestBodyMetrics();
+    fetchMetricHistory();
+  };
+
+  // MULTI-SET ROW HANDLERS
+  const handleAddSetRow = () => {
+    const nextSetNumber = setRows.length + 1;
+    const lastRow = setRows[setRows.length - 1] || { reps: 10, weight_kg: 40 };
+    setSetRows([...setRows, { set_number: nextSetNumber, reps: lastRow.reps, weight_kg: lastRow.weight_kg }]);
+  };
+
+  const handleRemoveSetRow = (index: number) => {
+    if (setRows.length <= 1) return;
+    const updated = setRows.filter((_, idx) => idx !== index).map((row, idx) => ({
+      ...row,
+      set_number: idx + 1,
+    }));
+    setSetRows(updated);
+  };
+
+  const handleUpdateSetRow = (index: number, field: 'reps' | 'weight_kg', value: number) => {
+    const updated = [...setRows];
+    updated[index][field] = value;
+    setSetRows(updated);
+  };
+
+  // LOG MULTI-SET WORKOUT INTAKE
   const handleAddDailyWorkout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedLibraryName) return;
@@ -389,23 +503,27 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     const userW = latestMetric?.weight_kg || 75;
     const duration = parseInt(durationMins, 10) || 15;
 
-    // MET (Metabolic Equivalent of Task) Local Multipliers
-    let metMultiplier = 5.0; // Strength Default
+    let metMultiplier = 5.0;
     if (workoutCategory === 'Cardio') metMultiplier = 8.0;
     else if (workoutCategory === 'HIIT') metMultiplier = 9.5;
     else if (workoutCategory === 'Flexibility') metMultiplier = 3.0;
 
-    // Standard MET Calorie Formula: Calories = MET * Weight(kg) * Duration(hours)
     const calculatedCals = Math.round(metMultiplier * userW * (duration / 60));
+
+    const setsBreakdownStr = setRows
+      .map((s) => `S${s.set_number}: ${s.reps}r@${s.weight_kg}kg`)
+      .join(' | ');
+
+    const maxWeight = Math.max(...setRows.map((s) => s.weight_kg), 0);
 
     const payload = {
       user_id: userId,
       log_date: selectedDate,
       workout_name: selectedLibraryName,
       category: workoutCategory,
-      sets: parseInt(sets, 10) || 1,
-      reps_per_set: repsPerSet,
-      weight_lifted_kg: parseFloat(weightLifted) || 0,
+      sets: setRows.length,
+      reps_per_set: setsBreakdownStr,
+      weight_lifted_kg: maxWeight,
       duration_mins: duration,
       calories_burned: calculatedCals,
       is_completed: true,
@@ -418,37 +536,38 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     }
   };
 
-  // ON-DEMAND TRIGGER ONLY: User generates AI plan on button click
+  // AI WORKOUT PLAN GENERATOR (CUSTOM DATE RANGE FROM - TO)
   const handleGenerateAiWorkoutPlan = async () => {
     setIsGeneratingPlan(true);
 
     try {
       const apiKey = getApiKey();
       if (!apiKey) {
-        alert('API Key Missing: Please add VITE_GEMINI_API_KEY to your .env file.');
+        alert('API Key Missing: Please add GEMINI_API_KEY to your .env file.');
         setIsGeneratingPlan(false);
         return;
       }
 
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Generate a 7-day weekly workout schedule starting from date ${selectedDate}.
+      const prompt = `Generate a structured workout schedule for the specific date window: ${planFromDate} to ${planToDate}.
       User Parameters:
       - Current Weight: ${weightKg || '75'} kg, Height: ${heightCm || '175'} cm
-      - Location: ${workoutLocation}
+      - Target Weight: ${targetWeightCustom || '70'} kg
+      - Setup Location: ${workoutLocation}
       - Daily Frequency: ${dailyFrequency}
-      - Goal: ${workoutFocus}
+      - Workout Focus Goal: ${workoutFocus}
 
-      Return ONLY a JSON array of 7 day objects:
+      Return ONLY a JSON array of day objects:
       [
         {
-          "day_name": "Monday (${selectedDate})",
-          "focus": "Chest & Cardio",
+          "day_name": "Day 1 (${planFromDate})",
+          "focus": "Chest, Triceps & Core",
           "sessions": [
             {
               "session_type": "${dailyFrequency === '2 times' ? 'Morning Session' : 'Main Workout'}",
               "exercises": [
-                { "id": "day1-ex1", "name": "Running", "details": "2 km at 8 Km/hr pace" },
-                { "id": "day1-ex2", "name": "Bench Press", "details": "4 sets x 10 reps @ 50kg" }
+                { "id": "ex1", "name": "Bench Press", "details": "4 sets x 10 reps @ 50kg" },
+                { "id": "ex2", "name": "Incline Dumbbell Press", "details": "3 sets x 12 reps" }
               ]
             }
           ]
@@ -469,12 +588,10 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       if (jsonMatch) {
         const parsedPlan = JSON.parse(jsonMatch[0]);
         setAiWeeklyPlan(parsedPlan);
-        // CACHE DATA LOCALLY
         localStorage.setItem(`zeno_ai_plan_${userId}`, JSON.stringify(parsedPlan));
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error('AI plan error:', err);
-      alert('Quota limit reached or network error. Please try again in a few moments.');
     } finally {
       setIsGeneratingPlan(false);
     }
@@ -488,8 +605,8 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       const ai = new GoogleGenAI({ apiKey });
 
       const prompt = `The user cannot perform: "${currentEx.name}" (${currentEx.details}) in a ${workoutLocation} setup.
-      Provide 1 alternative exercise targeting similar muscles.
-      Return ONLY JSON: { "name": "Alternative Name", "details": "Sets, reps, or distance" }`;
+      Provide 1 alternative exercise targeting similar muscle groups.
+      Return ONLY JSON: { "name": "Alternative Name", "details": "Sets and reps" }`;
 
       const response = await callGeminiWithRetry(() =>
         ai.models.generateContent({
@@ -564,7 +681,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   return (
     <div className="space-y-6">
       
-      {/* DATE SELECTOR */}
+      {/* GLOBAL DATE SELECTOR */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <span className="text-sm font-black text-slate-900">🏋️ Active Log Date:</span>
@@ -583,58 +700,56 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         </div>
       </div>
 
-      {/* AI RECOVERY & OVERLOAD STATUS BANNER (ON-DEMAND MANUAL TRIGGER) */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="text-2xl">{recoveryAlert?.status === 'Warning' ? '⚠️' : '💪'}</span>
-            <div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                AI Recovery & Progressive Overload Diagnostics
-              </span>
-              <p className="text-xs font-bold text-slate-900 mt-0.5">
-                {recoveryAlert ? recoveryAlert.message : 'Click "Evaluate Recovery" for on-demand AI analysis.'}
-              </p>
-              {progressiveOverloadTip && (
-                <p className="text-xs font-semibold text-emerald-800 mt-1">
-                  ⚡ <strong>Next Target Overload:</strong> {progressiveOverloadTip}
-                </p>
-              )}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={checkRecoveryAndOverloadStatus}
-            disabled={isCheckingRecovery}
-            className="text-xs font-bold px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white cursor-pointer disabled:opacity-50 self-start sm:self-auto"
-          >
-            {isCheckingRecovery ? 'AI Analyzing...' : '🔄 Evaluate Recovery'}
-          </button>
-        </div>
-      </div>
-
-      {/* 1. WEEKLY BODY METRICS & TARGET CALCULATOR */}
+      {/* 1, 4, 5, 6. BASELINE METRICS, HEALTHY TARGET RANGES & EXPANDABLE LOG HISTORY */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-xl font-black text-slate-900">Weekly Body Metrics & Targets</h2>
+            <h2 className="text-xl font-black text-slate-900">Baseline Body Metrics & Targets</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Calculates BMI, Body Fat %, Healthy Range, and Target Calorie Burn instantly
+              Set custom target weight, view healthy ranges, and log weight entries over time
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowMetricForm(!showMetricForm)}
-            className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer"
-          >
-            {showMetricForm ? 'Close Form' : '+ Log Baseline Metrics'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowHistoryExpansion(!showHistoryExpansion)}
+              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 cursor-pointer transition-all"
+            >
+              {showHistoryExpansion ? 'Hide History ▲' : `View Log History (${metricHistory.length}) ▼`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMetricForm(!showMetricForm)}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+            >
+              {showMetricForm ? 'Close Form' : '+ Log Baseline Metrics'}
+            </button>
+          </div>
         </div>
 
+        {/* LOG BASELINE ENTRY FORM WITH SPECIFIC LOG DATE & CUSTOM TARGET WEIGHT */}
         {showMetricForm && (
           <form onSubmit={handleSaveBodyMetrics} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">Update Baseline Details</h3>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-700">Record Baseline Entry</span>
+              <span className="text-[11px] font-bold text-slate-500">Includes physiological calorie burn calculation</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Log Date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={metricLogDate}
+                  onChange={(e) => setMetricLogDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Height (cm) *
@@ -651,15 +766,32 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Weight (kg) *
+                  Current Weight (kg) *
                 </label>
                 <input
                   type="number"
-                  step="0.1"
+                  step="any"
+                  min="0"
                   required
                   placeholder="e.g. 85.0"
                   value={weightKg}
                   onChange={(e) => setWeightKg(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Custom Target Weight (kg) *
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  required
+                  placeholder="e.g. 72.0"
+                  value={targetWeightCustom}
+                  onChange={(e) => setTargetWeightCustom(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                 />
               </div>
@@ -686,63 +818,189 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                   onChange={(e) => setTransformationPace(e.target.value as any)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
                 >
-                  <option value="light">Light (Steady)</option>
-                  <option value="optimal">Optimal (Recommended)</option>
-                  <option value="aggressive">Aggressive (High Deficit)</option>
+                  <option value="light">Light (Active Burn ~400 kcal)</option>
+                  <option value="optimal">Optimal (Active Burn ~550 kcal)</option>
+                  <option value="aggressive">Aggressive (Active Burn ~750 kcal)</option>
                 </select>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end pt-1">
               <button
                 type="submit"
                 className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer"
               >
-                Save & Calculate Metrics
+                Save & Calculate Baseline
               </button>
             </div>
           </form>
         )}
 
+        {/* 6. HEALTHY RANGE TARGET DISPLAY MATRIX */}
         {latestMetric ? (
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Current Weight</span>
               <span className="text-lg font-black text-slate-900">{latestMetric.weight_kg} kg</span>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">BMI</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">BMI & Target</span>
               <span className="text-lg font-black text-slate-900">{latestMetric.bmi}</span>
+              <span className="text-[10px] font-bold text-sky-700 block">Target: 18.5 - 24.9</span>
             </div>
 
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Body Fat %</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Body Fat % & Target</span>
               <span className="text-lg font-black text-slate-900">{latestMetric.body_fat_pct}%</span>
+              <span className="text-[10px] font-bold text-emerald-700 block">Ideal: 10% - 20%</span>
             </div>
 
             <div className="p-3.5 bg-sky-50 border border-sky-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800 block">Healthy Range</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-sky-800 block">Healthy Weight Range</span>
               <span className="text-sm font-black text-sky-950">
                 {normalWeightMin && normalWeightMax ? `${normalWeightMin} - ${normalWeightMax} kg` : '18.5 - 24.9 BMI'}
               </span>
             </div>
 
             <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-0.5">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">Target Weight</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">Your Target Weight</span>
               <span className="text-lg font-black text-emerald-900">{latestMetric.target_weight_kg} kg</span>
             </div>
 
-            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-0.5 col-span-2 md:col-span-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
-                Daily Burn Target
-              </span>
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-0.5 col-span-2 sm:col-span-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">Daily Burn Target</span>
               <span className="text-lg font-black text-amber-900">{targetBurnCals} kcal</span>
             </div>
           </div>
         ) : (
           <p className="text-xs text-slate-400 text-center py-2">
             No body metrics logged yet. Click "+ Log Baseline Metrics" above.
+          </p>
+        )}
+
+        {/* 1. EXPANDABLE HISTORICAL LOGS ACCORDION */}
+        {showHistoryExpansion && (
+          <div className="pt-3 border-t border-slate-200 space-y-3">
+            <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
+              📊 Baseline Weight & Metric Log History
+            </h3>
+
+            {metricHistory.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
+                  <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2.5">Date</th>
+                      <th className="p-2.5">Weight</th>
+                      <th className="p-2.5">BMI</th>
+                      <th className="p-2.5">Body Fat %</th>
+                      <th className="p-2.5">Target Weight</th>
+                      <th className="p-2.5">Burn Target</th>
+                      <th className="p-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {metricHistory.map((m) => (
+                      <tr key={m.id || m.log_date} className="hover:bg-slate-50">
+                        <td className="p-2.5 font-bold text-slate-900">{m.log_date}</td>
+                        <td className="p-2.5 text-slate-800 font-black">{m.weight_kg} kg</td>
+                        <td className="p-2.5 text-slate-700">{m.bmi}</td>
+                        <td className="p-2.5 text-slate-700">{m.body_fat_pct}%</td>
+                        <td className="p-2.5 text-emerald-800 font-bold">{m.target_weight_kg} kg</td>
+                        <td className="p-2.5 text-amber-800 font-bold">{m.target_calorie_burn} kcal</td>
+                        <td className="p-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => m.id && deleteMetricRecord(m.id)}
+                            className="text-rose-500 hover:text-rose-700 font-bold cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 text-center py-2">No historical records available.</p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 7. DAILY COMPULSORY WORKOUT PROTOCOL CHECKLIST */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div>
+            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+              <span>📌</span>
+              <span>Daily Compulsory Workout Protocol</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Non-negotiable daily movement habits ({completedCompulsoryIds.size} / {compulsoryWorkouts.length} Completed for {selectedDate})
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAddCompulsoryModal(true)}
+            className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
+          >
+            + Add Daily Protocol
+          </button>
+        </div>
+
+        {compulsoryWorkouts.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            {compulsoryWorkouts.map((item) => {
+              const isDone = completedCompulsoryIds.has(item.id);
+
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => toggleCompulsoryWorkout(item)}
+                  className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer ${
+                    isDone
+                      ? 'bg-emerald-50/60 border-emerald-300 text-emerald-950'
+                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-400'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={isDone}
+                      onChange={() => {}}
+                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <div>
+                      <span className={`text-xs font-bold block ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
+                        {item.workout_name}
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-800 block">
+                        {item.target_details} • 🔥 {item.calories_burned} kcal
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteCompulsoryWorkout(item.id);
+                    }}
+                    className="text-slate-300 hover:text-rose-600 text-xs font-bold p-1 cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400 py-3 text-center">
+            No compulsory workout protocols added. Click "+ Add Daily Protocol" above to build your checklist.
           </p>
         )}
       </div>
@@ -758,7 +1016,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          🏋️ Daily Workout Tracker
+          🏋️ Multi-Set Workout Tracker
         </button>
 
         <button
@@ -770,22 +1028,48 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          🤖 AI Weekly Workout Generator
+          🤖 AI Schedule Generator (Custom Date Range)
         </button>
       </div>
 
-      {/* 2. SUB-TAB: AI WORKOUT PLAN GENERATOR */}
+      {/* 3. SUB-TAB: AI WORKOUT PLAN GENERATOR (WITH FROM-TO DATE WINDOW) */}
       {activeSubTab === 'ai_plan' && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
           <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-xl font-black text-slate-900">AI Generated Weekly Workout Schedule</h2>
+            <h2 className="text-xl font-black text-slate-900">AI Workout Schedule Generator</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Customized 7-day workout plans tailored to your setup with instant exercise substitution options
+              Generate custom workout plans covering your exact selected date window
             </p>
           </div>
 
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Schedule Start Date (From) *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={planFromDate}
+                  onChange={(e) => setPlanFromDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Schedule End Date (To) *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={planToDate}
+                  onChange={(e) => setPlanToDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Location / Setup *
@@ -795,8 +1079,8 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                   onChange={(e) => setWorkoutLocation(e.target.value as any)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
                 >
-                  <option value="Gym">Gym (Barbells, Dumbbells, Cables, Machines)</option>
-                  <option value="Home">Home (Bodyweight, Resistance Bands, Dumbbells)</option>
+                  <option value="Gym">Gym (Barbells, Dumbbells, Machines)</option>
+                  <option value="Home">Home (Bodyweight, Bands, Dumbbells)</option>
                 </select>
               </div>
 
@@ -810,19 +1094,19 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
                 >
                   <option value="1 time">1 Session / Day (Standard)</option>
-                  <option value="2 times">2 Sessions / Day (Morning Cardio + Evening Strength)</option>
+                  <option value="2 times">2 Sessions / Day (Cardio + Strength)</option>
                 </select>
               </div>
 
-              <div>
+              <div className="md:col-span-2">
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Workout Focus / Target Goals
+                  Workout Focus / Specific Goals
                 </label>
                 <input
                   type="text"
                   value={workoutFocus}
                   onChange={(e) => setWorkoutFocus(e.target.value)}
-                  placeholder="e.g. Abs, Chest Strength, Endurance"
+                  placeholder="e.g. Hypertrophy, Strength, Core Endurance"
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                 />
               </div>
@@ -835,16 +1119,16 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                 disabled={isGeneratingPlan}
                 className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
               >
-                {isGeneratingPlan ? 'Gemini 3.5 Flash Generating Weekly Plan...' : '⚡ Generate 7-Day AI Workout Schedule'}
+                {isGeneratingPlan ? 'Gemini 3.5 Generating Schedule...' : '⚡ Generate Schedule for Date Window'}
               </button>
             </div>
           </div>
 
-          {/* GENERATED 7-DAY SCHEDULE DISPLAY */}
+          {/* GENERATED SCHEDULE DISPLAY */}
           {aiWeeklyPlan.length > 0 ? (
             <div className="space-y-4">
               <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
-                Your 7-Day Custom Plan
+                Active Workout Schedule ({planFromDate} → {planToDate})
               </h3>
 
               <div className="grid grid-cols-1 gap-4">
@@ -883,7 +1167,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                                   disabled={modifyingExId === ex.id}
                                   className="text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-all cursor-pointer self-start sm:self-auto"
                                 >
-                                  {modifyingExId === ex.id ? 'AI Finding Alternate...' : '🔄 Request Alternate'}
+                                  {modifyingExId === ex.id ? 'Finding Alternate...' : '🔄 Request Alternate'}
                                 </button>
                               </div>
                             ))}
@@ -897,21 +1181,21 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             </div>
           ) : (
             <p className="text-xs text-slate-400 py-6 text-center">
-              Click "Generate 7-Day AI Workout Schedule" to build your dynamic weekly program.
+              Choose your date window and click "Generate Schedule" to create your tailored workout routine.
             </p>
           )}
         </div>
       )}
 
-      {/* 3. SUB-TAB: DAILY WORKOUT TRACKER */}
+      {/* 2. SUB-TAB: MULTI-SET DAILY WORKOUT TRACKER */}
       {activeSubTab === 'tracker' && (
         <>
           {/* DAILY CALORIE BURN PROGRESS */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
-                <h2 className="text-lg font-black text-slate-900">Daily Calorie Burn Comparison</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Target Burn vs Actual Workouts for {selectedDate}</p>
+                <h2 className="text-lg font-black text-slate-900">Daily Calorie Burn Target</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Target Burn vs Actual Logged Workouts for {selectedDate}</p>
               </div>
               <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
                 {actualCaloriesBurned} / {targetBurnCals} kcal ({burnPct}%)
@@ -926,27 +1210,27 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
             </div>
           </div>
 
-          {/* DAILY LOGGING FORM */}
+          {/* MULTI-SET LOGGING FORM */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h2 className="text-xl font-black text-slate-900">Daily Workout Tracker</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Select workout and enter metrics to track performance</p>
+                <h2 className="text-xl font-black text-slate-900">Multi-Set Workout Logger</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Record individual sets with different reps and weights lifted</p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowNewLibraryModal(true)}
                 className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl border border-emerald-200 transition-all cursor-pointer"
               >
-                + Add New Workout Option
+                + Add Workout Library Option
               </button>
             </div>
 
             <form onSubmit={handleAddDailyWorkout} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Workout Name *
+                    Exercise / Workout *
                   </label>
                   <select
                     value={selectedLibraryName}
@@ -983,56 +1267,76 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Sets
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={sets}
-                    onChange={(e) => setSets(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Reps (per set)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 12, 10, 8"
-                    value={repsPerSet}
-                    onChange={(e) => setRepsPerSet(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Weight Lifted (kg)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder="e.g. 50"
-                    value={weightLifted}
-                    onChange={(e) => setWeightLifted(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Mins Spent
+                    Total Time Spent (Mins)
                   </label>
                   <input
                     type="number"
                     min="1"
-                    placeholder="e.g. 25"
                     value={durationMins}
                     onChange={(e) => setDurationMins(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                   />
+                </div>
+              </div>
+
+              {/* DYNAMIC SETS TABLE */}
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black uppercase tracking-wider text-slate-700">
+                    Individual Set Breakdown ({setRows.length} Sets)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAddSetRow}
+                    className="text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-2.5 py-1 rounded-lg cursor-pointer transition-all"
+                  >
+                    + Add Set
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {setRows.map((set, idx) => (
+                    <div key={idx} className="flex items-center gap-2 p-2 bg-white rounded-xl border border-slate-200">
+                      <span className="text-xs font-black text-slate-700 w-14">Set {set.set_number}</span>
+
+                      <div className="flex-1 flex items-center gap-2">
+                        <div className="flex-1">
+                          <label className="block text-[9px] font-bold text-slate-400 uppercase">Reps</label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="1"
+                            value={set.reps}
+                            onChange={(e) => handleUpdateSetRow(idx, 'reps', parseInt(e.target.value, 10) || 0)}
+                            className="w-full px-2.5 py-1 text-xs font-bold border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                          />
+                        </div>
+
+                        <div className="flex-1">
+                          <label className="block text-[9px] font-bold text-slate-400 uppercase">Weight Lifted (kg)</label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={set.weight_kg}
+                            onChange={(e) => handleUpdateSetRow(idx, 'weight_kg', parseFloat(e.target.value) || 0)}
+                            className="w-full px-2.5 py-1 text-xs font-bold border border-slate-300 rounded-lg outline-none focus:border-emerald-600"
+                          />
+                        </div>
+                      </div>
+
+                      {setRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSetRow(idx)}
+                          className="text-rose-500 hover:text-rose-700 text-xs font-bold p-1 cursor-pointer"
+                          title="Remove set"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -1041,11 +1345,12 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                   type="submit"
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer"
                 >
-                  + Log Workout
+                  + Log Multi-Set Workout
                 </button>
               </div>
             </form>
 
+            {/* LOGGED WORKOUTS LIST */}
             <div className="space-y-3">
               <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
                 Logged Workouts for {selectedDate}
@@ -1069,7 +1374,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                             {workout.category}
                           </span>
                           <span className="text-[10px] font-bold text-slate-700 bg-slate-200/60 px-2 py-0.5 rounded">
-                            Sets: {workout.sets} | Reps: {workout.reps_per_set} | Weight: {workout.weight_lifted_kg}kg | Time: {workout.duration_mins}m
+                            {workout.reps_per_set} | Max: {workout.weight_lifted_kg}kg | {workout.duration_mins}m
                           </span>
                           <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
                             🔥 Burn: {workout.calories_burned} kcal
@@ -1109,11 +1414,94 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         </>
       )}
 
-      {/* NEW WORKOUT LIBRARY MODAL */}
+      {/* MODAL 1: ADD COMPULSORY WORKOUT PROTOCOL (WITH AI MODERATE BURN ESTIMATION) */}
+      {showAddCompulsoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+            <div className="border-b border-slate-100 pb-2">
+              <h3 className="text-lg font-black text-slate-900">
+                Add Daily Compulsory Protocol
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Gemini AI calculates moderate calorie burn based on your body weight and non-continuous pacing.
+              </p>
+            </div>
+
+            <form onSubmit={handleAddCompulsoryWorkoutItem} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Movement / Workout Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 50 Pushups / 10,000 Steps / Pullup Protocol"
+                  value={newCompulsoryName}
+                  onChange={(e) => setNewCompulsoryName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Category *
+                  </label>
+                  <select
+                    value={newCompulsoryCategory}
+                    onChange={(e) => setNewCompulsoryCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
+                  >
+                    <option value="Strength">Strength</option>
+                    <option value="Cardio">Cardio</option>
+                    <option value="HIIT">HIIT</option>
+                    <option value="Flexibility">Flexibility</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                    Target Reps / Details *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 50 Reps / 30 Mins"
+                    value={newCompulsoryDetails}
+                    onChange={(e) => setNewCompulsoryDetails(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowAddCompulsoryModal(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCalculatingBurn}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isCalculatingBurn ? 'AI Estimating Burn...' : '⚡ Calculate Burn & Save Protocol'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: ADD WORKOUT LIBRARY ITEM */}
       {showNewLibraryModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-black text-slate-900">Add Workout to Library</h3>
+            <h3 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-2">
+              Add Exercise to Library
+            </h3>
             <form onSubmit={handleAddNewWorkoutToLibrary} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
@@ -1122,7 +1510,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Bicep Curls / Rowing"
+                  placeholder="e.g. Incline Dumbbell Curl / Cable Row"
                   value={newLibName}
                   onChange={(e) => setNewLibName(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
@@ -1136,7 +1524,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                 <select
                   value={newLibCategory}
                   onChange={(e) => setNewLibCategory(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600 cursor-pointer"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer"
                 >
                   <option value="Strength">Strength Training</option>
                   <option value="Cardio">Cardio / Running</option>
@@ -1157,7 +1545,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
                   type="submit"
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer"
                 >
-                  Save
+                  Save to Library
                 </button>
               </div>
             </form>
