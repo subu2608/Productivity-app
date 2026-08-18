@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { GoogleGenAI } from '@google/genai';
 
@@ -25,6 +25,14 @@ interface AiSynthesisResult {
   crossPillarInsight: string;
 }
 
+interface DailyTokenUsage {
+  usedTokens: number;
+  dailyBudget: number;
+  lastCallTokens: number;
+}
+
+const DAILY_TOKEN_BUDGET = 50000; // Customizable daily quota
+
 const formatLocalDate = (isoString?: string): string => {
   if (!isoString) return '';
   const d = new Date(isoString);
@@ -39,27 +47,6 @@ const getEndDateFormatted = (isoString?: string, durationDays: number = 30): str
   const startMs = new Date(isoString).getTime();
   const endMs = startMs + durationDays * 24 * 60 * 60 * 1000;
   return formatLocalDate(new Date(endMs).toISOString());
-};
-
-const callGeminiWithRetry = async <T,>(
-  apiCall: () => Promise<T>,
-  retries = 2,
-  delay = 1000
-): Promise<T> => {
-  try {
-    return await apiCall();
-  } catch (error: any) {
-    const isQuotaError =
-      error?.status === 429 ||
-      error?.message?.includes('429') ||
-      error?.message?.includes('RESOURCE_EXHAUSTED');
-
-    if (retries > 0 && isQuotaError) {
-      await new Promise((res) => setTimeout(res, delay));
-      return callGeminiWithRetry(apiCall, retries - 1, delay * 2);
-    }
-    throw error;
-  }
 };
 
 export function DashboardTab({ userId }: { userId: string }) {
@@ -85,6 +72,13 @@ export function DashboardTab({ userId }: { userId: string }) {
   });
   const [isGeneratingSynthesis, setIsGeneratingSynthesis] = useState<boolean>(false);
   const [aiSynthesis, setAiSynthesis] = useState<AiSynthesisResult | null>(null);
+  const [tokenUsage, setTokenUsage] = useState<DailyTokenUsage>({
+    usedTokens: 0,
+    dailyBudget: DAILY_TOKEN_BUDGET,
+    lastCallTokens: 0,
+  });
+
+  const autoRunTriggered = useRef<boolean>(false);
 
   const getApiKey = () => {
     return (
@@ -97,10 +91,11 @@ export function DashboardTab({ userId }: { userId: string }) {
 
   useEffect(() => {
     fetchChallenges();
-    calculateLocalPillarScores();
-    loadCachedAiSynthesis();
+    loadDailyTokenUsage();
+    initDashboardData();
   }, [userId]);
 
+  // Challenge Countdown Ticker
   useEffect(() => {
     if (!activeChallenge || !activeChallenge.start_date) return;
 
@@ -136,18 +131,48 @@ export function DashboardTab({ userId }: { userId: string }) {
     };
   };
 
-  const loadCachedAiSynthesis = () => {
+  const loadDailyTokenUsage = () => {
     const today = new Date().toISOString().split('T')[0];
-    const cached = localStorage.getItem(`zeno_synthesis_${userId}_${today}`);
-    if (cached) {
+    const stored = localStorage.getItem(`zeno_tokens_${userId}_${today}`);
+    if (stored) {
       try {
-        setAiSynthesis(JSON.parse(cached));
+        setTokenUsage(JSON.parse(stored));
       } catch (e) {}
     }
   };
 
-  // Deterministic local pillar scoring
-  const calculateLocalPillarScores = async () => {
+  const updateTokenStorage = (tokensAdded: number) => {
+    const today = new Date().toISOString().split('T')[0];
+    setTokenUsage((prev) => {
+      const updated: DailyTokenUsage = {
+        usedTokens: prev.usedTokens + tokensAdded,
+        dailyBudget: DAILY_TOKEN_BUDGET,
+        lastCallTokens: tokensAdded,
+      };
+      localStorage.setItem(`zeno_tokens_${userId}_${today}`, JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  const initDashboardData = async () => {
+    const scores = await calculateLocalPillarScores();
+    const today = new Date().toISOString().split('T')[0];
+    const cached = localStorage.getItem(`zeno_synthesis_${userId}_${today}`);
+
+    if (cached) {
+      try {
+        setAiSynthesis(JSON.parse(cached));
+        return;
+      } catch (e) {}
+    }
+
+    if (!autoRunTriggered.current) {
+      autoRunTriggered.current = true;
+      runAiPerformanceSynthesis(scores);
+    }
+  };
+
+  const calculateLocalPillarScores = async (): Promise<PillarScores> => {
     const today = new Date().toISOString().split('T')[0];
 
     const [{ data: logs }, { data: habits }, { data: habitLogs }, { data: workouts }, { data: goals }] =
@@ -159,62 +184,46 @@ export function DashboardTab({ userId }: { userId: string }) {
         supabase.from('user_goals').select('*').eq('user_id', userId),
       ]);
 
-    // 1. Recovery Score (Sleep Target: 8 hrs, Screen Time Target: <3 hrs)
     const sleep = logs?.sleep_hours || 0;
     const screen = logs?.screen_time_hours || 0;
     const sleepScore = Math.min(100, Math.round((sleep / 8) * 100));
     const screenPenalty = screen > 3 ? (screen - 3) * 10 : 0;
     const recoveryScore = Math.max(0, Math.round(sleepScore - screenPenalty));
 
-    // 2. Discipline Score (Habit Completion %)
     const totalHabits = habits?.length || 0;
     const completedHabits = habitLogs?.filter((l) => l.is_completed)?.length || 0;
     const disciplineScore = totalHabits > 0 ? Math.round((completedHabits / totalHabits) * 100) : 0;
 
-    // 3. Physical Score (Workout Completion)
     const workoutsDone = workouts?.filter((w) => w.is_completed)?.length || 0;
     const physicalScore = workoutsDone > 0 ? Math.min(100, workoutsDone * 50) : 0;
 
-    // 4. Vision Score (Active Goals Progress)
     const totalGoals = goals?.length || 0;
     const activeGoals = goals?.filter((g) => g.status === 'In Progress' || g.status === 'Achieved')?.length || 0;
     const visionScore = totalGoals > 0 ? Math.round((activeGoals / totalGoals) * 100) : 0;
 
     const overallReadiness = Math.round(
-      (recoveryScore * 0.3) + (disciplineScore * 0.3) + (physicalScore * 0.2) + (visionScore * 0.2)
+      recoveryScore * 0.3 + disciplineScore * 0.3 + physicalScore * 0.2 + visionScore * 0.2
     );
 
-    setPillarScores({
+    const calculated: PillarScores = {
       recoveryScore,
       disciplineScore,
       physicalScore,
       visionScore,
       overallReadiness,
-    });
+    };
+
+    setPillarScores(calculated);
+    return calculated;
   };
 
-  const fetchChallenges = async () => {
-    const { data } = await supabase
-      .from('challenges')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
-
-    if (data) {
-      setActiveChallenge(data.find((c) => c.is_active === true) || null);
-      setCompletedChallenges(data.filter((c) => c.is_active === false && c.status === 'completed'));
-      setArchivedChallenges(data.filter((c) => c.is_active === false && c.status !== 'completed'));
-    }
-  };
-
-  // Gemini Synthesis Call
-  const runAiPerformanceSynthesis = async () => {
+  const runAiPerformanceSynthesis = async (scoresToUse?: PillarScores) => {
     setIsGeneratingSynthesis(true);
+    const scores = scoresToUse || pillarScores;
 
     try {
       const apiKey = getApiKey();
       if (!apiKey) {
-        alert('API Key missing');
         setIsGeneratingSynthesis(false);
         return;
       }
@@ -223,11 +232,11 @@ export function DashboardTab({ userId }: { userId: string }) {
       const ai = new GoogleGenAI({ apiKey });
 
       const prompt = `Synthesize performance diagnostic data for date ${today}:
-      - Overall Readiness: ${pillarScores.overallReadiness}%
-      - Recovery Pillar (Sleep/Screen): ${pillarScores.recoveryScore}%
-      - Discipline Pillar (Habits): ${pillarScores.disciplineScore}%
-      - Physical Pillar (Workouts): ${pillarScores.physicalScore}%
-      - Vision Pillar (Goals): ${pillarScores.visionScore}%
+      - Overall Readiness: ${scores.overallReadiness}%
+      - Recovery Pillar (Sleep/Screen): ${scores.recoveryScore}%
+      - Discipline Pillar (Habits): ${scores.disciplineScore}%
+      - Physical Pillar (Workouts): ${scores.physicalScore}%
+      - Vision Pillar (Goals): ${scores.visionScore}%
 
       Task:
       1. Assign conditionStatus: "Peak Condition" | "Moderate Momentum" | "High Fatigue Risk".
@@ -241,12 +250,13 @@ export function DashboardTab({ userId }: { userId: string }) {
         "crossPillarInsight": "string"
       }`;
 
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-3.5-flash',
-          contents: prompt,
-        })
-      );
+      const response: any = await ai.models.generateContent({
+        model: 'gemini-3.5-flash',
+        contents: prompt,
+      });
+
+      const totalTokens = response?.usageMetadata?.totalTokenCount || 280;
+      updateTokenStorage(totalTokens);
 
       let text = response.text || '';
       text = text.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -259,17 +269,22 @@ export function DashboardTab({ userId }: { userId: string }) {
       }
     } catch (err) {
       console.error('Synthesis error:', err);
-      setAiSynthesis({
-        conditionStatus: 'Moderate Momentum',
-        actionProtocol: [
-          'Complete remaining time-slot non-negotiables.',
-          'Ensure hydration and workout execution before 8 PM.',
-          'Protect sleep window by limiting screen exposure after 10 PM.',
-        ],
-        crossPillarInsight: 'Consistency in habit logging reinforces recovery momentum.',
-      });
     } finally {
       setIsGeneratingSynthesis(false);
+    }
+  };
+
+  const fetchChallenges = async () => {
+    const { data } = await supabase
+      .from('challenges')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+
+    if (data) {
+      setActiveChallenge(data.find((c) => c.is_active === true) || null);
+      setCompletedChallenges(data.filter((c) => c.is_active === false && c.status === 'completed'));
+      setArchivedChallenges(data.filter((c) => c.is_active === false && c.status !== 'completed'));
     }
   };
 
@@ -313,24 +328,30 @@ export function DashboardTab({ userId }: { userId: string }) {
   return (
     <div className="space-y-6">
       
-      {/* 1. RESTRUCTURED PERFORMANCE DIAGNOSTIC HUB */}
+      {/* 1. PERFORMANCE DIAGNOSTIC HUB */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-xl font-black text-slate-900">Daily Performance Diagnostic</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Calculates real-time readiness across 4 key pillars with Gemini 3.5 synthesis
+              Automated 4-pillar readiness synthesis via Gemini 3.5 Flash
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={runAiPerformanceSynthesis}
-            disabled={isGeneratingSynthesis}
-            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer disabled:opacity-50 self-start sm:self-auto"
-          >
-            {isGeneratingSynthesis ? 'AI Synthesizing...' : '⚡ Synthesize AI Protocol'}
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="text-[11px] font-medium bg-slate-100 text-slate-700 px-3 py-1.5 rounded-xl border border-slate-200">
+              ⚡ Tokens Today: <strong className="text-slate-900">{tokenUsage.usedTokens}</strong> / {tokenUsage.dailyBudget.toLocaleString()}
+            </div>
+            <button
+              type="button"
+              onClick={() => runAiPerformanceSynthesis()}
+              disabled={isGeneratingSynthesis}
+              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-all cursor-pointer disabled:opacity-50"
+              title="Force Refresh AI Protocol"
+            >
+              🔄
+            </button>
+          </div>
         </div>
 
         {/* 4-PILLAR PROGRESS MATRIX */}
@@ -376,8 +397,12 @@ export function DashboardTab({ userId }: { userId: string }) {
           </div>
         </div>
 
-        {/* AI SYNTHESIS COMMAND REPORT */}
-        {aiSynthesis ? (
+        {/* AI REPORT VIEW */}
+        {isGeneratingSynthesis ? (
+          <div className="p-6 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-center gap-2 text-xs font-bold text-slate-600 animate-pulse">
+            <span>⚡ Fabricating structural performance protocol...</span>
+          </div>
+        ) : aiSynthesis ? (
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
             <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
               <span className="text-xs font-black uppercase tracking-wider text-slate-700">
@@ -407,11 +432,7 @@ export function DashboardTab({ userId }: { userId: string }) {
               </p>
             )}
           </div>
-        ) : (
-          <p className="text-xs text-slate-400 text-center py-2">
-            Click "Synthesize AI Protocol" to convert your 4-pillar readiness data into specific daily action commands.
-          </p>
-        )}
+        ) : null}
       </div>
 
       {/* 2. ACTIVE CHALLENGE SPRINT */}
