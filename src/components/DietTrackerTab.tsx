@@ -2169,7 +2169,7 @@ Return ONLY a JSON object:
         </div>
       )}
 
-      {/* 8. BOTTOM: INTERACTIVE "WHY & HOW?" EDUCATIONAL CARDS (MATCHING BODY TRACKER) */}
+      {/* 8. BOTTOM: INTERACTIVE "WHY & HOW?" EDUCATIONAL CARDS */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div
           onClick={() => setShowWhyHowSection(!showWhyHowSection)}
@@ -2562,7 +2562,7 @@ Return ONLY a JSON object:
                   <select
                     value={editUnitType}
                     onChange={(e) => setEditUnitType(e.target.value as any)}
-                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1 text-xs font-bold text-slate-900 outline-none cursor-pointer"
+                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-bold text-slate-900 outline-none cursor-pointer"
                   >
                     <option value="count">Count / Servings</option>
                     <option value="grams">Grams (g)</option>
@@ -2581,7 +2581,7 @@ Return ONLY a JSON object:
                     required
                     value={editPortionValue}
                     onChange={(e) => setEditPortionValue(e.target.value)}
-                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1 text-xs font-bold text-slate-900 outline-none"
+                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-bold text-slate-900 outline-none"
                   />
                 </div>
               </div>
@@ -2677,7 +2677,7 @@ Return ONLY a JSON object:
 
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-left space-y-2 text-xs font-bold text-slate-700">
               <div className="flex items-center gap-2">
-                <span className="text-emerald-600">✓</span> Unlimited AI 1-Day & Multi-Day Meal Plan Generations
+                <span className="text-emerald-600">✓</span> Unlimited AI Multi-Day & Weekly Meal Plan Generations
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-emerald-600">✓</span> Instant Natural Language Quick-Log & Food Library Sync
