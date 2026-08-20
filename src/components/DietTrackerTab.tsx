@@ -90,7 +90,16 @@ interface DayDietPlan {
   meals: GeneratedAiMeal[];
 }
 
+interface MacroTotals {
+  cals: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  fiber: number;
+}
+
 const MEAL_SLOTS = [
+  'Wake-up Drink / Snack',
   'Breakfast',
   'Morning Snack',
   'Lunch',
@@ -185,10 +194,17 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   });
   const [transformationPace, setTransformationPace] = useState<'light' | 'optimal' | 'aggressive'>('optimal');
   const [foodLogs, setFoodLogs] = useState<FoodLogItem[]>([]);
+  const [yesterdayTotals, setYesterdayTotals] = useState<MacroTotals>({ cals: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+
+  // Daily Diet Audit & Performance Comparison State
+  const [showAuditSection, setShowAuditSection] = useState<boolean>(false);
+  const [aiAuditReport, setAiAuditReport] = useState<string | null>(null);
+  const [isGeneratingAudit, setIsGeneratingAudit] = useState<boolean>(false);
 
   // Daily Compulsory Intake Checklist State
   const [compulsoryItems, setCompulsoryItems] = useState<CompulsoryItem[]>([]);
   const [completedCompulsoryIds, setCompletedCompulsoryIds] = useState<Set<string>>(new Set());
+  const [showCompulsoryList, setShowCompulsoryList] = useState<boolean>(false);
 
   // Add Compulsory Modal State
   const [showAddCompulsoryModal, setShowAddCompulsoryModal] = useState<boolean>(false);
@@ -201,7 +217,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
   // Compulsory Meal Slot Confirmation Modal State
   const [pendingCompulsoryItem, setPendingCompulsoryItem] = useState<CompulsoryItem | null>(null);
-  const [selectedSlotForCompulsory, setSelectedSlotForCompulsory] = useState<string>('Breakfast');
+  const [selectedSlotForCompulsory, setSelectedSlotForCompulsory] = useState<string>('Wake-up Drink / Snack');
   const [selectedTimeForCompulsory, setSelectedTimeForCompulsory] = useState<string>('');
 
   // Natural Language Quick Log State
@@ -210,7 +226,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [naturalMealQuery, setNaturalMealQuery] = useState<string>('');
   const [isParsingNaturalText, setIsParsingNaturalText] = useState<boolean>(false);
 
-  // Sub-Tab Switcher: Tracker vs AI Diet Planner
+  // Sub-Tab Switcher: Tracker vs AI Diet Planner (Default to tracker)
   const [activeSubTab, setActiveSubTab] = useState<'tracker' | 'ai_plan'>('tracker');
 
   // Interactive Itemized Form State
@@ -280,7 +296,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
   const todaysFact = getDailyNutritionFact(selectedDate);
 
-  // Live Timer during AI Generation
   useEffect(() => {
     let interval: any = null;
     if (isGeneratingPlan) {
@@ -295,12 +310,13 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   useEffect(() => {
     fetchDietTargets(selectedDate);
     fetchFoodLogs(selectedDate);
+    fetchYesterdayLogs(selectedDate);
     fetchCompulsoryChecklist(selectedDate);
     fetchFoodLibrary();
     loadCachedWeeklyPlan();
+    loadCachedAudit(selectedDate);
   }, [selectedDate, userId]);
 
-  // EXPONENTIAL BACKOFF RETRY + PAYWALL TRIGGER
   const callGeminiWithRetry = async <T,>(
     apiCall: () => Promise<T>,
     retries = 2,
@@ -326,7 +342,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }
   };
 
-  // LOCAL MEMORY CACHE HELPERS
   const getCachedNutrition = (name: string, unit: 'count' | 'grams' | 'ml'): CachedNutrition | null => {
     const key = `zeno_food_${name.trim().toLowerCase()}_${unit}`;
     const cachedStr = localStorage.getItem(key);
@@ -362,7 +377,10 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     const cachedAdvice = localStorage.getItem(`zeno_diet_coaching_${userId}`);
     if (cached) {
       try {
-        setWeeklyDietPlan(JSON.parse(cached));
+        const parsed: DayDietPlan[] = JSON.parse(cached);
+        setWeeklyDietPlan(parsed);
+        const matchIdx = parsed.findIndex((d) => d.date_str === selectedDate);
+        setSelectedDayPlanIndex(matchIdx !== -1 ? matchIdx : 0);
       } catch (e) {}
     }
     if (cachedAdvice) setAiCoachingAdvice(cachedAdvice);
@@ -373,7 +391,48 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     localStorage.setItem(`zeno_weekly_diet_plan_${userId}`, JSON.stringify(plan));
   };
 
-  // FOOD LIBRARY MANAGEMENT
+  const loadCachedAudit = (dateStr: string) => {
+    const cached = localStorage.getItem(`zeno_diet_audit_${userId}_${dateStr}`);
+    if (cached) setAiAuditReport(cached);
+    else setAiAuditReport(null);
+  };
+
+  const fetchYesterdayLogs = async (currentDateStr: string) => {
+    const yesterdayDate = new Date(Date.parse(currentDateStr) - 86400000).toISOString().split('T')[0];
+    const { data } = await supabase
+      .from('food_logs')
+      .select('calories, protein_g, carbs_g, fat_g, fiber_g')
+      .eq('user_id', userId)
+      .eq('log_date', yesterdayDate);
+
+    if (data && data.length > 0) {
+      const yTotals = data.reduce(
+        (acc, item) => ({
+          cals: acc.cals + (Number(item.calories) || 0),
+          protein: acc.protein + (Number(item.protein_g) || 0),
+          carbs: acc.carbs + (Number(item.carbs_g) || 0),
+          fat: acc.fat + (Number(item.fat_g) || 0),
+          fiber: acc.fiber + (Number(item.fiber_g) || 0),
+        }),
+        { cals: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }
+      );
+      setYesterdayTotals(yTotals);
+    } else {
+      const localYesterday = getLocalDailyLogs(yesterdayDate);
+      const yTotals = localYesterday.reduce(
+        (acc, item) => ({
+          cals: acc.cals + (Number(item.calories) || 0),
+          protein: acc.protein + (Number(item.protein_g) || 0),
+          carbs: acc.carbs + (Number(item.carbs_g) || 0),
+          fat: acc.fat + (Number(item.fat_g) || 0),
+          fiber: acc.fiber + (Number(item.fiber_g) || 0),
+        }),
+        { cals: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }
+      );
+      setYesterdayTotals(yTotals);
+    }
+  };
+
   const fetchFoodLibrary = async () => {
     try {
       const { data } = await supabase
@@ -427,7 +486,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }
   };
 
-  // MACRO TARGET CALCULATOR
   const calculateLocalDietTargets = async (dateStr: string, paceOverride?: 'light' | 'optimal' | 'aggressive') => {
     const pace = paceOverride || transformationPace;
 
@@ -581,7 +639,53 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }
   };
 
-  // AI MULTI-DAY DIET PLAN GENERATOR
+  // GENERATE AI DIET AUDIT & ADVICE
+  const handleGenerateAuditReport = async () => {
+    setIsGeneratingAudit(true);
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        setShowSubscriptionModal(true);
+        setIsGeneratingAudit(false);
+        return;
+      }
+
+      const remainingCals = targets.daily_calories - totals.cals;
+      const remainingProtein = targets.protein_grams - totals.protein;
+      const remainingCarbs = targets.carbs_grams - totals.carbs;
+      const remainingFat = targets.fat_grams - totals.fat;
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `You are an elite sports nutritionist conducting a daily diet audit.
+CURRENT TARGETS: ${targets.daily_calories} kcal | P: ${targets.protein_grams}g | C: ${targets.carbs_grams}g | F: ${targets.fat_grams}g
+TODAY CONSUMED (${selectedDate}): ${totals.cals} kcal | P: ${totals.protein.toFixed(1)}g | C: ${totals.carbs.toFixed(1)}g | F: ${totals.fat.toFixed(1)}g | Fiber: ${totals.fiber.toFixed(1)}g
+YESTERDAY CONSUMED: ${yesterdayTotals.cals} kcal | P: ${yesterdayTotals.protein.toFixed(1)}g | C: ${yesterdayTotals.carbs.toFixed(1)}g | F: ${yesterdayTotals.fat.toFixed(1)}g
+REMAINING DEFICIT BUDGET: ${remainingCals} kcal, P: ${remainingProtein.toFixed(1)}g, C: ${remainingCarbs.toFixed(1)}g, F: ${remainingFat.toFixed(1)}g
+MEALS LOGGED TODAY: ${foodLogs.map(f => `${f.meal_slot}: ${f.food_name} (${f.calories} kcal, ${f.protein_g}g P)`).join('; ') || 'None yet'}
+
+Provide a 3-bullet concise diet audit report:
+1. Daily Grade & Diagnostic: State overall compliance rate and whether protein threshold was met.
+2. Immediate Remediation Step: Exact specific food/snack to hit remaining protein or manage fat budget for remaining meals today.
+3. Day-over-Day Performance Comparison: 1 comparative observation against yesterday's intake.
+Keep it direct, motivating, and actionable. Max 100 words.`;
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.5-flash',
+          contents: prompt,
+        })
+      );
+
+      const reportText = response.text?.trim() || '';
+      setAiAuditReport(reportText);
+      localStorage.setItem(`zeno_diet_audit_${userId}_${selectedDate}`, reportText);
+    } catch (err) {
+      console.error('Audit report error:', err);
+    } finally {
+      setIsGeneratingAudit(false);
+    }
+  };
+
   const handleGenerateWeeklyDietPlan = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsGeneratingPlan(true);
@@ -595,7 +699,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       }
 
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `You are a clinical sports nutritionist. Generate a tailored daily diet schedule from ${planStartDate} to ${planEndDate}.
+      const prompt = `You are a clinical sports nutritionist. Generate a tailored daily diet schedule from Start Date ${planStartDate} to End Date ${planEndDate}.
 
 USER TARGETS & CONSTRAINTS:
 - Daily Energy Goal: ${targets.daily_calories} kcal/day
@@ -606,10 +710,12 @@ USER TARGETS & CONSTRAINTS:
 - Daily Schedule Window: Wake up at ${wakeTime}, Sleep/Rest at ${bedTime}
 
 PROGRAMMING RULES:
-1. Schedule meals evenly across waking hours between ${wakeTime} and ${bedTime}.
-2. Ensure the last meal is placed 2.5 to 3 hours before ${bedTime} to optimize sleep and growth hormone.
-3. Every main meal should contain at least 25-35g of bioavailable protein.
-4. Return 2 concise sentences of expert coaching comparison advice.
+1. Valid meal slots to use: "Wake-up Drink / Snack", "Breakfast", "Morning Snack", "Lunch", "Afternoon Snack", "Pre-Workout", "Post-Workout", "Dinner".
+2. Schedule meals evenly across waking hours between ${wakeTime} and ${bedTime}.
+3. Ensure the last meal is placed 2.5 to 3 hours before ${bedTime} to optimize sleep and growth hormone.
+4. Every main meal should contain at least 25-35g of bioavailable protein.
+5. Generate an array for every day from ${planStartDate} onwards. Each day object must contain date_str in YYYY-MM-DD format.
+6. Return 2 concise sentences of expert coaching comparison advice.
 
 Return ONLY a JSON object:
 {
@@ -625,17 +731,17 @@ Return ONLY a JSON object:
       "total_fat": ${targets.fat_grams},
       "meals": [
         {
-          "meal_slot": "Breakfast",
-          "time_consumed": "08:00",
-          "food_name": "3 Whole Eggs Scramble + 2 Whole Wheat Toast",
-          "portion_desc": "3 Eggs + 2 Slices",
+          "meal_slot": "Wake-up Drink / Snack",
+          "time_consumed": "06:45",
+          "food_name": "Warm Lemon Water with Chia Seeds & Whey Shake",
+          "portion_desc": "1 scoop in 250ml water",
           "unit_type": "count",
-          "portion_value": 3,
-          "calories": 380,
-          "protein_g": 26.0,
-          "carbs_g": 30.0,
-          "fat_g": 16.0,
-          "fiber_g": 4.0
+          "portion_value": 1,
+          "calories": 140,
+          "protein_g": 25.0,
+          "carbs_g": 4.0,
+          "fat_g": 2.0,
+          "fiber_g": 2.0
         }
       ]
     }
@@ -667,7 +773,9 @@ Return ONLY a JSON object:
         saveCachedWeeklyPlan(parsedDays);
         setAiCoachingAdvice(parsed.coaching_advice || '');
         localStorage.setItem(`zeno_diet_coaching_${userId}`, parsed.coaching_advice || '');
-        setSelectedDayPlanIndex(0);
+        
+        const matchIdx = parsedDays.findIndex((d) => d.date_str === selectedDate);
+        setSelectedDayPlanIndex(matchIdx !== -1 ? matchIdx : 0);
       }
     } catch (err) {
       console.error('AI Diet Plan Generation Error:', err);
@@ -676,7 +784,6 @@ Return ONLY a JSON object:
     }
   };
 
-  // ONE-CLICK EAT & LOG FROM AI PLAN
   const handleLogAiPlanMeal = async (meal: GeneratedAiMeal) => {
     if (meal.is_logged) return;
 
@@ -714,7 +821,6 @@ Return ONLY a JSON object:
     await supabase.from('food_logs').insert(dbPayload);
   };
 
-  // REQUEST MEAL ALTERNATE SWAP
   const handleSwapAiMeal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!swapMealItem) return;
@@ -786,7 +892,7 @@ Return ONLY a JSON object:
       executeUntickCompulsory(item);
     } else {
       setPendingCompulsoryItem(item);
-      setSelectedSlotForCompulsory('Breakfast');
+      setSelectedSlotForCompulsory('Wake-up Drink / Snack');
       setSelectedTimeForCompulsory(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }));
     }
   };
@@ -1030,7 +1136,6 @@ Return ONLY a JSON object:
     fetchCompulsoryChecklist(selectedDate);
   };
 
-  // INTERACTIVE LINE LOGGING WITH OPTIONAL LIBRARY SYNC
   const handleAddFood = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!foodName.trim()) return;
@@ -1380,7 +1485,7 @@ Return ONLY a JSON object:
     setEditingLogItem(null);
   };
 
-  const totals = foodLogs.reduce(
+  const totals: MacroTotals = foodLogs.reduce(
     (acc, item) => ({
       cals: acc.cals + (Number(item.calories) || 0),
       protein: acc.protein + (Number(item.protein_g) || 0),
@@ -1395,19 +1500,14 @@ Return ONLY a JSON object:
   const compulsoryPct = compulsoryItems.length > 0 ? Math.round((compulsoryCompletedCount / compulsoryItems.length) * 100) : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
 
-      {/* 1. TOP: VERIFIED DAILY NUTRITION FACT */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-2">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xl">🥗</span>
-            <span className="text-xs font-black uppercase tracking-wider text-emerald-700">
-              Verified Daily Nutrition Fact — {todaysFact.category}
-            </span>
-          </div>
-          <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200">
-            📅 {selectedDate}
+      {/* 1. TOP: VERIFIED DAILY NUTRITION FACT (CLEAN WITHOUT DUPLICATE DATE BADGE) */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
+          <span className="text-xl shrink-0">🥗</span>
+          <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-emerald-700 leading-snug">
+            Verified Daily Nutrition Fact — {todaysFact.category}
           </span>
         </div>
         <p className="text-xs sm:text-sm font-semibold text-slate-800 leading-relaxed italic">
@@ -1424,28 +1524,28 @@ Return ONLY a JSON object:
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <label className="text-xs font-bold text-slate-600">Select Date:</label>
+          <label className="text-xs font-bold text-slate-600 shrink-0">Select Date:</label>
           <input
             type="date"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 cursor-pointer"
+            className="w-full sm:w-auto px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 cursor-pointer"
           />
         </div>
       </div>
 
-      {/* 3. DAILY CALORIE & MACRO TARGETS */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+      {/* 3. DAILY CALORIE & MACRO TARGETS (PACE CENTERED, 2X2 MOBILE GRID & AI AUDIT ENGINE) */}
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex flex-col items-center justify-center gap-2 border-b border-slate-100 pb-3 text-center">
           <div>
-            <h2 className="text-xl font-black text-slate-900 flex items-center gap-2">
+            <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center justify-center gap-2">
               <span>📊</span>
               <span>Daily Calorie & Macro Targets</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">Calculated using Mifflin-St Jeor formula based on height & weight</p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center justify-center gap-2 pt-1">
             <span className="text-xs font-bold text-slate-500">Pace:</span>
             <select
               value={transformationPace}
@@ -1454,7 +1554,7 @@ Return ONLY a JSON object:
                 setTransformationPace(newPace);
                 calculateLocalDietTargets(selectedDate, newPace);
               }}
-              className="px-3 py-1 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 cursor-pointer"
+              className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
             >
               <option value="light">Light (-300 kcal)</option>
               <option value="optimal">Optimal (-500 kcal)</option>
@@ -1464,7 +1564,8 @@ Return ONLY a JSON object:
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1">
+          {/* Top banner: Calories spans full width on mobile */}
+          <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-1 col-span-2 md:col-span-1">
             <span className="text-[10px] font-black uppercase text-emerald-800 block">Calories</span>
             <span className="text-lg font-black text-emerald-950">{totals.cals} / {targets.daily_calories} kcal</span>
             <div className="w-full bg-emerald-200 h-1.5 rounded-full overflow-hidden">
@@ -1472,7 +1573,8 @@ Return ONLY a JSON object:
             </div>
           </div>
 
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+          {/* Row 1: Protein & Carbs */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 col-span-1">
             <span className="text-[10px] font-black uppercase text-slate-500 block">Protein</span>
             <span className="text-lg font-black text-slate-900">{totals.protein.toFixed(1)} / {targets.protein_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
@@ -1480,7 +1582,7 @@ Return ONLY a JSON object:
             </div>
           </div>
 
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 col-span-1">
             <span className="text-[10px] font-black uppercase text-slate-500 block">Carbs</span>
             <span className="text-lg font-black text-slate-900">{totals.carbs.toFixed(1)} / {targets.carbs_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
@@ -1488,7 +1590,8 @@ Return ONLY a JSON object:
             </div>
           </div>
 
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+          {/* Row 2: Fat & Fiber */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 col-span-1">
             <span className="text-[10px] font-black uppercase text-slate-500 block">Fat</span>
             <span className="text-lg font-black text-slate-900">{totals.fat.toFixed(1)} / {targets.fat_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
@@ -1496,7 +1599,7 @@ Return ONLY a JSON object:
             </div>
           </div>
 
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 col-span-2 md:col-span-1">
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 col-span-1">
             <span className="text-[10px] font-black uppercase text-slate-500 block">Fiber</span>
             <span className="text-lg font-black text-slate-900">{totals.fiber.toFixed(1)} / {targets.fiber_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
@@ -1504,28 +1607,156 @@ Return ONLY a JSON object:
             </div>
           </div>
         </div>
-      </div>
 
-      {/* 4. DAILY COMPULSORY FOOD CHECKLIST */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-              <span>📌</span>
-              <span>Daily Compulsory Food Intake Checklist</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Ticking an item confirms meal slot/time and auto-logs pre-calculated macros into today's intake ({compulsoryCompletedCount} / {compulsoryItems.length} Completed)
-            </p>
-          </div>
+        {/* NESTED AUDIT & PERFORMANCE ACCORDION TRIGGER */}
+        <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAuditSection(!showAuditSection)}
+            className="w-full sm:w-auto px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+          >
+            <span>📈</span>
+            <span>{showAuditSection ? 'Hide Diet Audit & Performance Comparison ▲' : 'View Daily Audit & Performance Trends ▼'}</span>
+          </button>
 
           <button
             type="button"
-            onClick={() => setShowAddCompulsoryModal(true)}
-            className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer"
+            onClick={handleGenerateAuditReport}
+            disabled={isGeneratingAudit}
+            className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
           >
-            + Add Compulsory Item
+            <span>⚡</span>
+            <span>{isGeneratingAudit ? 'Analyzing Nutrition...' : 'Generate AI Coach Audit'}</span>
           </button>
+        </div>
+
+        {/* EXPANDABLE AUDIT & PERFORMANCE COMPARISON SECTION */}
+        {showAuditSection && (
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4 animate-fadeIn">
+            {/* COMPARISON DELTA TABLE (D-1 YESTERDAY VS TODAY) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black uppercase tracking-wider text-slate-700">
+                  📊 Performance Comparison (Yesterday vs Today)
+                </span>
+                <span className="text-[10px] font-bold text-slate-500">Live Mathematical Deltas</span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden bg-white">
+                  <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2.5">Metric</th>
+                      <th className="p-2.5">Yesterday (D-1)</th>
+                      <th className="p-2.5">Today ({selectedDate})</th>
+                      <th className="p-2.5">Daily Delta (Δ)</th>
+                      <th className="p-2.5">Daily Goal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="p-2.5 font-bold text-slate-800">Calories</td>
+                      <td className="p-2.5 text-slate-600">{yesterdayTotals.cals} kcal</td>
+                      <td className="p-2.5 font-black text-slate-900">{totals.cals} kcal</td>
+                      <td className="p-2.5 font-bold">
+                        <span className={totals.cals >= yesterdayTotals.cals ? 'text-amber-600' : 'text-emerald-600'}>
+                          {totals.cals - yesterdayTotals.cals >= 0 ? `+${totals.cals - yesterdayTotals.cals}` : totals.cals - yesterdayTotals.cals} kcal
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-slate-500">{targets.daily_calories} kcal</td>
+                    </tr>
+                    <tr>
+                      <td className="p-2.5 font-bold text-slate-800">Protein</td>
+                      <td className="p-2.5 text-slate-600">{yesterdayTotals.protein.toFixed(1)}g</td>
+                      <td className="p-2.5 font-black text-slate-900">{totals.protein.toFixed(1)}g</td>
+                      <td className="p-2.5 font-bold">
+                        <span className={totals.protein >= yesterdayTotals.protein ? 'text-emerald-600' : 'text-rose-600'}>
+                          {totals.protein - yesterdayTotals.protein >= 0 ? `+${(totals.protein - yesterdayTotals.protein).toFixed(1)}` : (totals.protein - yesterdayTotals.protein).toFixed(1)}g
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-slate-500">{targets.protein_grams}g</td>
+                    </tr>
+                    <tr>
+                      <td className="p-2.5 font-bold text-slate-800">Carbs</td>
+                      <td className="p-2.5 text-slate-600">{yesterdayTotals.carbs.toFixed(1)}g</td>
+                      <td className="p-2.5 font-black text-slate-900">{totals.carbs.toFixed(1)}g</td>
+                      <td className="p-2.5 font-bold text-slate-700">
+                        {totals.carbs - yesterdayTotals.carbs >= 0 ? `+${(totals.carbs - yesterdayTotals.carbs).toFixed(1)}` : (totals.carbs - yesterdayTotals.carbs).toFixed(1)}g
+                      </td>
+                      <td className="p-2.5 text-slate-500">{targets.carbs_grams}g</td>
+                    </tr>
+                    <tr>
+                      <td className="p-2.5 font-bold text-slate-800">Fat</td>
+                      <td className="p-2.5 text-slate-600">{yesterdayTotals.fat.toFixed(1)}g</td>
+                      <td className="p-2.5 font-black text-slate-900">{totals.fat.toFixed(1)}g</td>
+                      <td className="p-2.5 font-bold text-slate-700">
+                        {totals.fat - yesterdayTotals.fat >= 0 ? `+${(totals.fat - yesterdayTotals.fat).toFixed(1)}` : (totals.fat - yesterdayTotals.fat).toFixed(1)}g
+                      </td>
+                      <td className="p-2.5 text-slate-500">{targets.fat_grams}g</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* AI COACH SYNTHESIS CARD */}
+            {aiAuditReport ? (
+              <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
+                    <span>💡</span>
+                    <span>AI Nutritionist Diagnostic & Focus Strategy</span>
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-700 bg-white px-2 py-0.5 rounded border border-emerald-200">
+                    Live Synthesis
+                  </span>
+                </div>
+                <div className="text-xs font-semibold text-slate-800 leading-relaxed whitespace-pre-line">
+                  {aiAuditReport}
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 bg-white border border-slate-200 rounded-xl text-center space-y-1">
+                <p className="text-xs font-bold text-slate-700">No AI coach diagnostic generated yet for today.</p>
+                <p className="text-[11px] text-slate-400">Click "Generate AI Coach Audit" to receive instant nutrition feedback and actionable meal fixes.</p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 4. DAILY COMPULSORY FOOD CHECKLIST */}
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+              <span>📌</span>
+              <span>Daily Compulsory Food Intake Checklist</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              Ticking an item confirms meal slot/time and auto-logs pre-calculated macros ({compulsoryCompletedCount} / {compulsoryItems.length} Completed)
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setShowCompulsoryList(!showCompulsoryList)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 cursor-pointer transition-all shrink-0 flex items-center gap-1.5"
+            >
+              <span>📋</span>
+              <span>Review Daily Protocol ({compulsoryCompletedCount}/{compulsoryItems.length})</span>
+              <span className="text-[10px]">{showCompulsoryList ? '▲' : '▼'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAddCompulsoryModal(true)}
+              className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 font-bold text-xs rounded-xl cursor-pointer shrink-0 transition-all"
+            >
+              + Add Item
+            </button>
+          </div>
         </div>
 
         {compulsoryItems.length > 0 && (
@@ -1537,63 +1768,65 @@ Return ONLY a JSON object:
           </div>
         )}
 
-        {compulsoryItems.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {compulsoryItems.map((item) => {
-              const isDone = completedCompulsoryIds.has(item.id);
+        {showCompulsoryList && (
+          compulsoryItems.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-2">
+              {compulsoryItems.map((item) => {
+                const isDone = completedCompulsoryIds.has(item.id);
 
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => handleCompulsoryClick(item)}
-                  className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer ${
-                    isDone
-                      ? 'bg-emerald-50/60 border-emerald-300 text-emerald-950'
-                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-400'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={isDone}
-                      onChange={() => {}}
-                      className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
-                    />
-                    <div>
-                      <span className={`text-xs font-bold block ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
-                        {item.item_name}
-                      </span>
-                      <span className="text-[10px] font-bold text-emerald-800 block">
-                        {formatPortionValue(item.portion_value, item.unit_type)} • 🔥 {item.calories} kcal ({item.protein_g}g P)
-                      </span>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteCompulsoryItem(item.id);
-                    }}
-                    className="text-slate-300 hover:text-rose-600 text-xs font-bold p-1 cursor-pointer"
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => handleCompulsoryClick(item)}
+                    className={`p-3.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer ${
+                      isDone
+                        ? 'bg-emerald-50/60 border-emerald-300 text-emerald-950'
+                        : 'bg-slate-50 border-slate-200 text-slate-800 hover:border-emerald-400'
+                    }`}
                   >
-                    ✕
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-xs text-slate-400 py-3 text-center">
-            No compulsory food items added yet. Click "+ Add Compulsory Item" above to build your daily checklist.
-          </p>
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={isDone}
+                        onChange={() => {}}
+                        className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                      />
+                      <div>
+                        <span className={`text-xs font-bold block ${isDone ? 'line-through text-slate-500' : 'text-slate-900'}`}>
+                          {item.item_name}
+                        </span>
+                        <span className="text-[10px] font-bold text-emerald-800 block">
+                          {formatPortionValue(item.portion_value, item.unit_type)} • 🔥 {item.calories} kcal ({item.protein_g}g P)
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteCompulsoryItem(item.id);
+                      }}
+                      className="text-slate-300 hover:text-rose-600 text-xs font-bold p-1 cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400 py-3 text-center">
+              No compulsory food items added yet. Click "+ Add Item" above to build your daily checklist.
+            </p>
+          )
         )}
       </div>
 
       {/* 5. NATURAL LANGUAGE QUICK-LOG */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="border-b border-slate-100 pb-2">
-          <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+          <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
             <span>⚡</span>
             <span>Natural Language Quick-Log</span>
           </h2>
@@ -1630,7 +1863,7 @@ Return ONLY a JSON object:
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2">
+          <div className="flex flex-col sm:flex-row gap-2 pt-1">
             <input
               type="text"
               required
@@ -1642,7 +1875,7 @@ Return ONLY a JSON object:
             <button
               type="submit"
               disabled={isParsingNaturalText}
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
             >
               {isParsingNaturalText ? 'AI Parsing...' : '⚡ Quick Log Meal'}
             </button>
@@ -1650,40 +1883,41 @@ Return ONLY a JSON object:
         </form>
       </div>
 
-      {/* SUB-TAB NAVIGATION: DAILY INTAKE LOGGER VS AI DIET PLANNER */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      {/* SUB-TAB SLIDER/SEGMENTED CONTROL */}
+      <div className="p-1.5 bg-slate-100 rounded-2xl border border-slate-200 grid grid-cols-2 gap-1.5 shadow-2xs">
         <button
           type="button"
           onClick={() => setActiveSubTab('tracker')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          className={`py-2.5 px-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 text-center ${
             activeSubTab === 'tracker'
               ? 'bg-slate-900 text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              : 'bg-transparent text-slate-600 hover:text-slate-900'
           }`}
         >
-          🍽️ Daily Meal & Nutrition Intake Logger
+          <span>🍽️</span>
+          <span className="truncate">Daily Intake Logger</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveSubTab('ai_plan')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+          className={`py-2.5 px-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 text-center ${
             activeSubTab === 'ai_plan'
               ? 'bg-emerald-600 text-white shadow-xs'
-              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              : 'bg-transparent text-slate-600 hover:text-slate-900'
           }`}
         >
           <span>🤖</span>
-          <span>AI Weekly Diet Planner</span>
+          <span className="truncate">AI Weekly Planner</span>
         </button>
       </div>
 
       {/* 6. SUB-TAB CONTENT: AI WEEKLY DIET PLANNER VIEW */}
       {activeSubTab === 'ai_plan' && (
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
           <div className="border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h2 className="text-xl font-black text-slate-900 flex items-center gap-2">
+              <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
                 <span>🤖</span>
                 <span>AI Multi-Day Diet Schedule Generator</span>
               </h2>
@@ -1691,12 +1925,12 @@ Return ONLY a JSON object:
                 Generate a tailored multi-day diet schedule adhering to your calorie & macro limits, wake/sleep schedule, and dietary preferences.
               </p>
             </div>
-            <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+            <span className="self-start sm:self-auto text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200 shrink-0">
               Daily Target: {targets.daily_calories} kcal
             </span>
           </div>
 
-          <form onSubmit={handleGenerateWeeklyDietPlan} className="p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-5">
+          <form onSubmit={handleGenerateWeeklyDietPlan} className="p-4 sm:p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div>
                 <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
@@ -1801,7 +2035,7 @@ Return ONLY a JSON object:
               <button
                 type="submit"
                 disabled={isGeneratingPlan}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 flex items-center gap-2"
+                className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 {isGeneratingPlan ? (
                   <>
@@ -1815,7 +2049,6 @@ Return ONLY a JSON object:
             </div>
           </form>
 
-          {/* AI COACHING ADVICE BANNER */}
           {aiCoachingAdvice && (
             <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1">
               <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">
@@ -1827,7 +2060,6 @@ Return ONLY a JSON object:
             </div>
           )}
 
-          {/* MULTI-DAY PLANNER SCHEDULE VIEW */}
           {weeklyDietPlan.length > 0 ? (
             <div className="space-y-4">
               <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
@@ -1848,7 +2080,7 @@ Return ONLY a JSON object:
               </div>
 
               {weeklyDietPlan[selectedDayPlanIndex] && (
-                <div className="p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
+                <div className="p-4 sm:p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
                     <div>
                       <h3 className="text-base font-black text-slate-900">
@@ -1859,7 +2091,7 @@ Return ONLY a JSON object:
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs font-bold">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                       <span className="px-2.5 py-1 bg-emerald-100 text-emerald-900 rounded-lg">
                         🔥 {weeklyDietPlan[selectedDayPlanIndex].total_calories || targets.daily_calories} kcal
                       </span>
@@ -1932,28 +2164,31 @@ Return ONLY a JSON object:
         </div>
       )}
 
-      {/* 7. SUB-TAB CONTENT: DAILY MEAL & INTAKE LOGGER (TRACKER) */}
+      {/* 7. SUB-TAB CONTENT: DAILY MEAL & INTAKE LOGGER */}
       {activeSubTab === 'tracker' && (
-        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
+          <div className="flex flex-col items-center text-center justify-center gap-2 border-b border-slate-100 pb-3">
             <div>
-              <h2 className="text-xl font-black text-slate-900 flex items-center gap-2">
+              <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center justify-center gap-2">
                 <span>🍽️</span>
                 <span>Daily Meal & Nutrition Intake Logger</span>
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 max-w-md mx-auto">
                 Record itemized foods with interactive line inputs, local memory caching, and custom food library support.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowLibraryPicker(true)}
-              className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 cursor-pointer flex items-center gap-1.5 self-start sm:self-auto"
-            >
-              <span>📖</span>
-              <span>Browse Food Library ({foodLibrary.length})</span>
-            </button>
+            {/* BROWSE FOOD LIBRARY BUTTON: CENTERED */}
+            <div className="flex justify-center w-full pt-1">
+              <button
+                type="button"
+                onClick={() => setShowLibraryPicker(true)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs transition-all"
+              >
+                <span>📖</span>
+                <span>Browse Food Library ({foodLibrary.length})</span>
+              </button>
+            </div>
           </div>
 
           {loggedFromCacheNotice && (
@@ -1963,8 +2198,7 @@ Return ONLY a JSON object:
             </div>
           )}
 
-          {/* INTERACTIVE LINE INPUTS FORM */}
-          <form onSubmit={handleAddFood} className="p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
+          <form onSubmit={handleAddFood} className="p-4 sm:p-5 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4 items-end">
               <div>
                 <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
@@ -2061,7 +2295,7 @@ Return ONLY a JSON object:
               <button
                 type="submit"
                 disabled={isLoggingFood}
-                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+                className="w-full sm:w-auto px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
               >
                 <span>+</span>
                 <span>{isLoggingFood ? 'Analyzing Nutrition...' : 'Log Food & Calculate Macros'}</span>
@@ -2069,7 +2303,7 @@ Return ONLY a JSON object:
             </div>
           </form>
 
-          {/* LOGGED INTAKE GROUPED BY MEAL SLOT */}
+          {/* LOGGED INTAKE GROUPED BY MEAL SLOT (RESTRUCTURED CLEAN 2-ROW ALIGNMENT) */}
           <div className="space-y-4">
             <h3 className="text-sm font-black uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
               Logged Meals for {selectedDate}
@@ -2090,70 +2324,75 @@ Return ONLY a JSON object:
                     </span>
                   </div>
 
-                  <div className="space-y-1.5 pl-2">
+                  <div className="space-y-2 pl-1 sm:pl-2">
                     {items.map((item, idx) => (
                       <div
                         key={item.id || `${item.food_name}-${idx}`}
-                        className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3"
+                        className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5"
                       >
-                        <div>
-                          <div className="flex items-center gap-2">
+                        {/* ROW 1: Food Name + Time Badge on Left, Calories Badge on Right */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-bold text-slate-900">{item.food_name}</span>
+                            <span className="text-[10px] font-bold text-slate-600 bg-slate-200/80 px-2 py-0.5 rounded-md">
+                              {formatPortionValue(item.portion_value, item.unit_type)}
+                            </span>
                             {item.time_consumed && (
-                              <span className="text-[10px] font-bold bg-slate-200 text-slate-700 px-2 py-0.5 rounded">
+                              <span className="text-[10px] font-bold bg-slate-200 text-slate-700 px-2 py-0.5 rounded-md">
                                 🕒 {formatTo12Hour(item.time_consumed)}
                               </span>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                            <span className="text-[10px] font-bold text-slate-600 bg-slate-200/70 px-2 py-0.5 rounded">
-                              {formatPortionValue(item.portion_value, item.unit_type)}
-                            </span>
-                            <span className="text-[10px] font-bold text-slate-700 bg-slate-200/70 px-2 py-0.5 rounded">
-                              P: {item.protein_g}g | C: {item.carbs_g}g | F: {item.fat_g}g | Fiber: {item.fiber_g}g
-                            </span>
-                          </div>
+
+                          <span className="text-xs font-black text-emerald-900 bg-emerald-100/90 px-2.5 py-1 rounded-lg shrink-0">
+                            {item.calories} kcal
+                          </span>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-slate-900">{item.calories} kcal</span>
+                        {/* ROW 2: Compact Macro Breakdown Chip on Left, Clean Action Links on Right */}
+                        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 pt-2 border-t border-slate-200/60 text-xs">
+                          <span className="text-[10px] font-bold text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded-md">
+                            P: {item.protein_g}g | C: {item.carbs_g}g | F: {item.fat_g}g | Fiber: {item.fiber_g}g
+                          </span>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleSaveToFoodLibrary({
-                                food_name: item.food_name,
-                                unit_type: item.unit_type,
-                                base_amount: item.portion_value,
-                                calories: item.calories,
-                                protein_g: item.protein_g,
-                                carbs_g: item.carbs_g,
-                                fat_g: item.fat_g,
-                                fiber_g: item.fiber_g,
-                              });
-                              alert(`"${item.food_name}" saved to Food Library!`);
-                            }}
-                            className="text-xs font-bold text-amber-700 hover:text-amber-900 px-2 py-1 hover:bg-amber-50 rounded cursor-pointer"
-                            title="Add to permanent library"
-                          >
-                            ⭐ Save
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSaveToFoodLibrary({
+                                  food_name: item.food_name,
+                                  unit_type: item.unit_type,
+                                  base_amount: item.portion_value,
+                                  calories: item.calories,
+                                  protein_g: item.protein_g,
+                                  carbs_g: item.carbs_g,
+                                  fat_g: item.fat_g,
+                                  fiber_g: item.fiber_g,
+                                });
+                                alert(`"${item.food_name}" saved to Food Library!`);
+                              }}
+                              className="text-xs font-bold text-amber-700 hover:text-amber-900 cursor-pointer flex items-center gap-1"
+                              title="Add to permanent library"
+                            >
+                              ⭐ Save
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => openEditLogModal(item)}
-                            className="text-xs font-bold text-slate-600 hover:text-slate-900 px-2 py-1 hover:bg-slate-200/80 rounded cursor-pointer"
-                          >
-                            Edit
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditLogModal(item)}
+                              className="text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                            >
+                              Edit
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => deleteFoodLog(item)}
-                            className="text-xs font-bold text-rose-500 hover:text-rose-700 px-2 py-1 hover:bg-rose-50 rounded cursor-pointer"
-                          >
-                            Delete
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteFoodLog(item)}
+                              className="text-xs font-bold text-rose-500 hover:text-rose-700 cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -2169,54 +2408,52 @@ Return ONLY a JSON object:
         </div>
       )}
 
-      {/* 8. BOTTOM: INTERACTIVE "WHY & HOW?" EDUCATIONAL CARDS */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+      {/* 8. BOTTOM: INTERACTIVE "WHY & HOW?" USER GUIDE CARDS */}
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div
           onClick={() => setShowWhyHowSection(!showWhyHowSection)}
-          className="flex items-center justify-between cursor-pointer select-none"
+          className="flex items-center justify-between gap-3 cursor-pointer select-none"
         >
-          <div className="flex items-center gap-2">
-            <span className="text-lg">💡</span>
-            <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <span className="text-lg shrink-0">💡</span>
+            <h3 className="text-xs sm:text-sm font-black text-slate-800 leading-snug">
               Understand the Diet Protocol: Why It Matters & How to Win
             </h3>
           </div>
-          <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+          <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 shrink-0 whitespace-nowrap">
             {showWhyHowSection ? 'Hide Guide ▲' : 'Read Guide ▼'}
           </span>
         </div>
 
         {showWhyHowSection && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-100">
-            {/* Card 1: The 'Why' */}
+            {/* Card 1: Step 1 - How to Track Daily */}
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
               <span className="text-xs font-black uppercase tracking-wider text-emerald-800 block">
-                1. The 'Why' — Why High Protein Deficit?
+                1. Step 1: Log & Tick Daily Meals
               </span>
               <p className="text-xs text-slate-600 font-medium leading-relaxed">
-                Consuming ~2.0g of protein per kg preserves lean muscle tissue while operating in a deficit. Protein's high Thermic Effect (20-30%) burns more energy during digestion and maximizes satiety hormones.
+                Check items off your <strong>Compulsory Checklist</strong> or use the <strong>Intake Logger</strong> to instantly log food. Real-time macro progress bars ensure you hit your Protein, Carb, and Fat goals without guesswork.
               </p>
             </div>
 
-            {/* Card 2: The Purpose */}
+            {/* Card 2: Step 2 - How to Customize & Swap */}
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
               <span className="text-xs font-black uppercase tracking-wider text-indigo-800 block">
-                2. The Purpose — Why Meal Timing?
+                2. Step 2: Swap & Save Staples
               </span>
               <p className="text-xs text-slate-600 font-medium leading-relaxed">
-                Ending dinner 2.5–3 hours before bed reduces nocturnal insulin spikes, allowing natural growth hormone release and deep restorative sleep without acid reflux or digestive fatigue.
+                Need meal alternatives? Use the <strong>🔄 Swap</strong> button in the AI planner for matching macro substitutes. Click <strong>⭐ Save</strong> on logged foods to store them in your permanent Food Library.
               </p>
             </div>
 
-            {/* Card 3: The 'How' */}
+            {/* Card 3: The 'Why' - Why Structured Diet Tracking Matters */}
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
               <span className="text-xs font-black uppercase tracking-wider text-amber-800 block">
-                3. The 'How' — How to Control Satiety?
+                3. The 'Why': Why Diet Tracking Matters
               </span>
               <p className="text-xs text-slate-600 font-medium leading-relaxed">
-                • <strong>Pre-Meal Water:</strong> 500ml water 20m before eating triggers stretch receptors.<br />
-                • <strong>Daily Soluble Fiber:</strong> 14g fiber/1000 kcal flattens glucose curves.<br />
-                • <strong>Compulsory Habits:</strong> Stick to your daily checklist.
+                Consistency beats intensity. Precise logging prevents hidden caloric creep, guarantees high protein intake (~2.0g/kg) to protect muscle mass during deficits, and keeps metabolic health optimal.
               </p>
             </div>
           </div>
@@ -2226,7 +2463,7 @@ Return ONLY a JSON object:
       {/* MODAL: FOOD LIBRARY PICKER */}
       {showLibraryPicker && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
+          <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <div>
                 <h3 className="text-base font-black text-slate-900">Custom Food Library</h3>
@@ -2235,7 +2472,7 @@ Return ONLY a JSON object:
               <button
                 type="button"
                 onClick={() => setShowLibraryPicker(false)}
-                className="text-slate-400 hover:text-slate-600 font-black text-sm cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 font-black text-sm cursor-pointer p-1"
               >
                 ✕
               </button>
@@ -2247,9 +2484,9 @@ Return ONLY a JSON object:
                   key={item.id || idx}
                   className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-3 hover:border-emerald-400 transition-all"
                 >
-                  <div>
-                    <span className="text-xs font-bold text-slate-900 block">{item.food_name}</span>
-                    <span className="text-[10px] font-semibold text-slate-500">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-slate-900 block truncate">{item.food_name}</span>
+                    <span className="text-[10px] font-semibold text-slate-500 block">
                       Base: {item.base_amount} {item.unit_type} • 🔥 {item.calories} kcal (P: {item.protein_g}g | C: {item.carbs_g}g | F: {item.fat_g}g)
                     </span>
                   </div>
@@ -2257,7 +2494,7 @@ Return ONLY a JSON object:
                   <button
                     type="button"
                     onClick={() => handleSelectFromLibrary(item)}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg shadow-2xs cursor-pointer"
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg shadow-2xs cursor-pointer shrink-0"
                   >
                     Select
                   </button>
@@ -2277,7 +2514,7 @@ Return ONLY a JSON object:
       {/* MODAL: REQUEST MEAL ALTERNATE SWAP */}
       {swapMealItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xl space-y-4">
             <div className="border-b border-slate-100 pb-2">
               <h3 className="text-base font-black text-slate-900">Request Meal Alternate</h3>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -2323,7 +2560,7 @@ Return ONLY a JSON object:
       {/* MODAL: CONFIRM MEAL SLOT & TIME FOR COMPULSORY ITEM */}
       {pendingCompulsoryItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xl space-y-4">
             <div className="border-b border-slate-100 pb-2">
               <h3 className="text-base font-black text-slate-900">Confirm Meal Details</h3>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -2387,7 +2624,7 @@ Return ONLY a JSON object:
       {/* MODAL: ADD COMPULSORY ITEM */}
       {showAddCompulsoryModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <h3 className="text-lg font-black text-slate-900">
                 Add Compulsory Food Item
@@ -2506,7 +2743,7 @@ Return ONLY a JSON object:
       {/* MODAL: EDIT LOGGED INTAKE ITEM */}
       {editingLogItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xl space-y-4">
             <h3 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-2">
               Edit Logged Food Item
             </h3>
@@ -2661,7 +2898,7 @@ Return ONLY a JSON object:
       {/* MODAL: ZENO PRO SUBSCRIPTION / AI LIMIT MODAL */}
       {showSubscriptionModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-7 shadow-2xl space-y-5 text-center">
+          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-6 sm:p-7 shadow-2xl space-y-5 text-center">
             <div className="inline-flex items-center justify-center w-14 h-14 bg-emerald-100 rounded-2xl text-3xl">
               🚀
             </div>

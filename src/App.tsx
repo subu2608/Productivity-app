@@ -77,9 +77,9 @@ export function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="flex items-center gap-3 bg-white px-5 py-3 rounded-2xl border border-slate-200 shadow-xs">
-          <div className="w-4 h-4 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+          <div className="w-4 h-4 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin shrink-0" />
           <span className="text-xs font-bold text-slate-700">Initializing Zeno...</span>
         </div>
       </div>
@@ -89,7 +89,7 @@ export function App() {
   if (!session) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-8 shadow-xl space-y-6">
+        <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-xl space-y-6">
           <div className="text-center space-y-1">
             <div className="inline-flex items-center justify-center w-12 h-12 bg-emerald-100 rounded-2xl text-2xl mb-2">
               ⚡
@@ -166,27 +166,27 @@ export function App() {
       
       {/* HEADER BAR */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-40">
-        <div className="max-w-5xl mx-auto px-4 py-3.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-emerald-600 rounded-xl flex items-center justify-center text-white text-lg font-black shadow-xs">
+        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 bg-emerald-600 rounded-xl flex items-center justify-center text-white text-lg font-black shadow-xs shrink-0">
               ⚡
             </div>
-            <div>
-              <h1 className="text-lg font-black tracking-tight text-slate-900 leading-none">ZENO</h1>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mt-0.5">
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 leading-none">ZENO</h1>
+              <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400 block mt-0.5 truncate">
                 Habit & Body Tracker
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-bold text-slate-800 bg-slate-100 px-3 py-1 rounded-lg border border-slate-200">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-800 bg-slate-100 px-2.5 sm:px-3 py-1 rounded-lg border border-slate-200 max-w-32.5 sm:max-w-50 truncate block">
               👤 {displayName || session.user.email}
             </span>
             <button
               type="button"
               onClick={handleSignOut}
-              className="text-xs font-bold text-slate-600 hover:text-rose-600 hover:bg-rose-50 px-3 py-1.5 rounded-lg border border-slate-200 transition-all cursor-pointer"
+              className="text-[11px] sm:text-xs font-bold text-slate-600 hover:text-rose-600 hover:bg-rose-50 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border border-slate-200 transition-all cursor-pointer shrink-0"
             >
               Sign Out
             </button>
@@ -195,93 +195,32 @@ export function App() {
       </header>
 
       {/* MAIN CONTAINER */}
-      <main className="max-w-5xl mx-auto px-4 py-6">
+      <main className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
         
-        {/* TAB NAVIGATION BAR */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 mb-6">
-          <button
-            type="button"
-            onClick={() => setActiveTab('dashboard')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'dashboard'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            📊 Dashboard
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('habits')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'habits'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            ⚡ Discipline & Habits
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('body')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'body'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            🏋️ Body Tracker
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('diet')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'diet'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            🥗 Diet Tracker
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('goals')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'goals'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            🎯 Goals & Vision
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('rewards')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'rewards'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            🏆 Rewards & Milestones
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('profile')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'profile'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-            }`}
-          >
-            👤 Profile & Onboarding
-          </button>
+        {/* NATIVE-STYLE HORIZONTALLY SCROLLABLE SLIDING TAB BAR */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-4 sm:mb-6 scrollbar-none flex-nowrap -mx-3 px-3 sm:mx-0 sm:px-0">
+          {[
+            { id: 'dashboard', label: '📊 Dashboard' },
+            { id: 'habits', label: '⚡ Discipline & Habits' },
+            { id: 'body', label: '🏋️ Body Tracker' },
+            { id: 'diet', label: '🥗 Diet Tracker' },
+            { id: 'goals', label: '🎯 Goals & Vision' },
+            { id: 'rewards', label: '🏆 Rewards & Milestones' },
+            { id: 'profile', label: '👤 Profile & Onboarding' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`px-4 py-2.5 rounded-xl text-xs font-black whitespace-nowrap transition-all shrink-0 cursor-pointer shadow-2xs ${
+                activeTab === tab.id
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {/* ACTIVE TAB CONTENT */}
