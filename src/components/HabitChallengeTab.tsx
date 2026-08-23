@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { GoogleGenAI } from '@google/genai';
+import { getLocalDateString } from '../lib/dateUtils';
 
 interface HabitItem {
   id?: string;
@@ -75,7 +76,6 @@ const getDailyAffirmationForDate = (dateStr: string) => {
   return DAILY_AFFIRMATIONS[index];
 };
 
-// Universal Progress Milestone Tier Evaluator (>100% OVERDRIVE TIER SUPPORT)
 const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
   if (targetMins <= 0) return { label: 'Unassigned', style: 'text-slate-500', barColor: 'bg-slate-300', badgeStyle: 'bg-slate-100 text-slate-700 border-slate-200', pct: 0 };
   
@@ -83,48 +83,48 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
 
   if (pct > 100) {
     return {
-      label: `💥 Overdrive Execution (${pct}%)`,
-      style: 'text-purple-900 font-black',
+      label: `💥 Overdrive (${pct}%)`,
+      style: 'text-purple-900 font-bold',
       barColor: 'bg-gradient-to-r from-emerald-500 via-indigo-600 to-purple-600 animate-pulse',
-      badgeStyle: 'bg-purple-100 text-purple-950 border-purple-300 font-black ring-1 ring-purple-400',
+      badgeStyle: 'bg-purple-100 text-purple-950 border-purple-300 font-bold',
       pct,
     };
   } else if (pct === 100) {
     return {
-      label: '🏆 Apex Mastery (100% Target Met)',
-      style: 'text-emerald-800 font-black',
+      label: '🏆 Apex Mastery (100%)',
+      style: 'text-emerald-800 font-bold',
       barColor: 'bg-emerald-600',
-      badgeStyle: 'bg-emerald-100 text-emerald-900 border-emerald-300 font-black',
+      badgeStyle: 'bg-emerald-100 text-emerald-900 border-emerald-300 font-bold',
       pct,
     };
   } else if (pct >= 67) {
     return {
-      label: `🚀 Peak Velocity (${loggedMins}/${targetMins} mins)`,
-      style: 'text-indigo-800 font-bold',
+      label: `🚀 Peak Velocity (${loggedMins}/${targetMins}m)`,
+      style: 'text-indigo-800 font-semibold',
       barColor: 'bg-indigo-600',
-      badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300 font-bold',
+      badgeStyle: 'bg-indigo-100 text-indigo-900 border-indigo-300 font-semibold',
       pct,
     };
   } else if (pct >= 34) {
     return {
-      label: `🔥 Deep Flow Mode (${loggedMins}/${targetMins} mins)`,
-      style: 'text-amber-800 font-bold',
+      label: `🔥 Deep Flow (${loggedMins}/${targetMins}m)`,
+      style: 'text-amber-800 font-semibold',
       barColor: 'bg-amber-500',
-      badgeStyle: 'bg-amber-100 text-amber-900 border-amber-300 font-bold',
+      badgeStyle: 'bg-amber-100 text-amber-900 border-amber-300 font-semibold',
       pct,
     };
   } else if (pct > 0) {
     return {
-      label: `⚡ Spark Activated (${loggedMins}/${targetMins} mins)`,
-      style: 'text-sky-800 font-bold',
+      label: `⚡ Spark (${loggedMins}/${targetMins}m)`,
+      style: 'text-sky-800 font-semibold',
       barColor: 'bg-sky-500',
-      badgeStyle: 'bg-sky-100 text-sky-900 border-sky-300 font-bold',
+      badgeStyle: 'bg-sky-100 text-sky-900 border-sky-300 font-semibold',
       pct,
     };
   } else {
     return {
-      label: '🌱 Seed Phase (Pending Execution)',
-      style: 'text-slate-500 font-semibold',
+      label: '🌱 Seed (Pending)',
+      style: 'text-slate-500 font-medium',
       barColor: 'bg-slate-300',
       badgeStyle: 'bg-slate-100 text-slate-600 border-slate-200',
       pct: 0,
@@ -133,9 +133,7 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
 };
 
 export function HabitChallengeTab({ userId }: { userId: string; displayName?: string }) {
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
 
   // Sleep, Screen & Journal Log State
   const [sleepHours, setSleepHours] = useState<string>('');
@@ -144,12 +142,17 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   const [isLogSaved, setIsLogSaved] = useState<boolean>(false);
   const [isEditingLog, setIsEditingLog] = useState<boolean>(false);
 
+  // Accordion Expansion States (Closed by Default)
+  const [isFocusHubExpanded, setIsFocusHubExpanded] = useState<boolean>(false);
+  const [isHabitsListExpanded, setIsHabitsListExpanded] = useState<boolean>(false);
+  const [showWhyHowSection, setShowWhyHowSection] = useState<boolean>(false);
+
   // Habits State
   const [habits, setHabits] = useState<HabitItem[]>([]);
-  const [showAddModal, setShowAddModal] = useState(false);
+  const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [editingHabit, setEditingHabit] = useState<HabitItem | null>(null);
 
-  // Dedicated Centralized Logger Box State
+  // Dedicated Centralized Logger Box State (BLANK BY DEFAULT)
   const [selectedHabitForLogger, setSelectedHabitForLogger] = useState<string>('');
   const [manualMinsLoggerInput, setManualMinsLoggerInput] = useState<string>('');
 
@@ -264,11 +267,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
 
     const sorted = sortHabits(mergedHabits);
     setHabits(sorted);
-
-    const timeSlots = sorted.filter((h) => h.habit_type === 'time_focused');
-    if (timeSlots.length > 0 && !selectedHabitForLogger) {
-      setSelectedHabitForLogger(timeSlots[0].id || '');
-    }
   };
 
   const runAiHabitDiagnostics = async (habit: HabitItem) => {
@@ -305,8 +303,12 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     }
   };
 
-  // Centralized Manual Logging Handler
   const handleSaveLoggerManualMins = async () => {
+    if (!selectedHabitForLogger) {
+      alert('Please select a target non-negotiable from the dropdown first.');
+      return;
+    }
+
     const habit = habits.find((h) => h.id === selectedHabitForLogger);
     if (!habit || !habit.id) return;
 
@@ -327,11 +329,16 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
 
     await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
     setManualMinsLoggerInput('');
+    setSelectedHabitForLogger('');
     fetchHabitsForDate(selectedDate);
   };
 
-  // Centralized Timer Save Handler
   const handleSaveLoggerTimer = async () => {
+    if (!selectedHabitForLogger) {
+      alert('Please select a target non-negotiable from the dropdown first.');
+      return;
+    }
+
     const habit = habits.find((h) => h.id === selectedHabitForLogger);
     if (!habit || !habit.id) return;
 
@@ -351,11 +358,16 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
     setIsTimerRunning(false);
     setTimerSeconds(0);
+    setSelectedHabitForLogger('');
     fetchHabitsForDate(selectedDate);
   };
 
-  // Centralized Logged Minutes Reset Handler
   const handleResetLoggerMins = async () => {
+    if (!selectedHabitForLogger) {
+      alert('Please select a target non-negotiable from the dropdown first.');
+      return;
+    }
+
     const habit = habits.find((h) => h.id === selectedHabitForLogger);
     if (!habit || !habit.id) return;
 
@@ -437,6 +449,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   };
 
   const handleDeleteHabit = async (id: string) => {
+    if (!window.confirm('Delete this non-negotiable habit?')) return;
     await supabase.from('habits').delete().eq('id', id);
     fetchHabitsForDate(selectedDate);
   };
@@ -464,7 +477,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
-  // 16-HOUR PRODUCTIVITY ENGINE CALCULATIONS
   const totalFocusedMinsLogged = habits.reduce((acc, h) => acc + (h.logged_duration_mins || 0), 0);
   const totalFocusedHoursLogged = parseFloat((totalFocusedMinsLogged / 60).toFixed(1));
   const engineTier = getProgressMilestoneTier(totalFocusedMinsLogged, 16 * 60);
@@ -473,609 +485,675 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   const markCompletedHabits = habits.filter((h) => h.habit_type === 'checkbox');
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       
-      {/* REDESIGNED CLEAN WHITE/SLATE DAILY MINDSET AFFIRMATION CARD */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-          <div className="flex items-center gap-2">
-            <span className="text-xl">✨</span>
-            <span className="text-xs font-black uppercase tracking-wider text-emerald-700">
-              Daily Mindset Affirmation — {todaysAffirmation.category}
-            </span>
-          </div>
-          <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-            📅 {selectedDate}
+      {/* 1. DAILY MINDSET AFFIRMATION BANNER (FULL DETAILS FIT, NO DATE BADGE) */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-2">
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
+          <span className="text-xl shrink-0">✨</span>
+          <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-emerald-700 leading-snug">
+            Daily Mindset Affirmation — {todaysAffirmation.category}
           </span>
         </div>
-        <p className="text-sm sm:text-base font-bold italic text-slate-800 leading-relaxed">
+        <p className="text-xs sm:text-sm font-medium text-slate-800 leading-relaxed italic">
           "{todaysAffirmation.quote}"
         </p>
       </div>
 
-      {/* GLOBAL DATE SELECTOR */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* 2. GLOBAL ACTIVE DATE SELECTOR */}
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-black text-slate-900">📅 Active Log Date:</span>
-          <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+          <span className="text-sm font-semibold text-slate-900">📅 Active Log Date:</span>
+          <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
             {selectedDate}
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <label className="text-xs font-bold text-slate-600">Select Date:</label>
+          <label className="text-xs font-medium text-slate-600 shrink-0">Select Date:</label>
           <input
             type="date"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
-            className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 cursor-pointer"
+            className="w-full sm:w-auto px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 cursor-pointer"
           />
         </div>
       </div>
 
-      {/* 16-HOUR PRODUCTIVITY ENGINE */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+      {/* 3. 16-HOUR PRODUCTIVITY ENGINE (CLEAN RESPONSIVE GRID ALIGNMENTS) */}
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-lg font-black text-slate-900">16-Hour Productivity Engine</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Overall daily focus progression measured against peak 16.0-hour window.</p>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900">16-Hour Productivity Engine</h2>
+            <p className="text-xs text-slate-500">Overall daily focus progression measured against peak 16.0-hour window.</p>
           </div>
-          <div className="flex items-center gap-2">
-            <span className={`text-xs font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border ${engineTier.badgeStyle}`}>
+          <div className="flex flex-wrap items-center gap-2 pt-1 sm:pt-0">
+            <span className={`text-[11px] sm:text-xs font-semibold uppercase tracking-wider px-2.5 py-1 rounded-lg border ${engineTier.badgeStyle}`}>
               {engineTier.label}
             </span>
-            <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+            <span className="text-xs sm:text-sm font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200">
               {totalFocusedHoursLogged} / 16.0 hrs ({engineTier.pct}%)
             </span>
           </div>
         </div>
 
-        <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
+        <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
           <div
             className={`h-full transition-all duration-500 rounded-full ${engineTier.barColor}`}
             style={{ width: `${Math.min(100, engineTier.pct)}%` }}
           />
         </div>
 
-        {/* 6-TIER PROGRESSION FRAMEWORK KEY (INCLUDES OVERDRIVE >100%) */}
         <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
             📌 Focus Milestone Progression Framework
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 text-[11px] font-bold text-center">
-            <div className="p-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-600">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-[10px] sm:text-[11px] font-semibold text-center">
+            <div className="p-2 bg-slate-100 border border-slate-200 rounded-lg text-slate-600 flex items-center justify-center">
               🌱 Seed (0%)
             </div>
-            <div className="p-1.5 bg-sky-50 border border-sky-200 rounded-lg text-sky-900">
+            <div className="p-2 bg-sky-50 border border-sky-200 rounded-lg text-sky-900 flex items-center justify-center">
               ⚡ Spark (1-33%)
             </div>
-            <div className="p-1.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+            <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 flex items-center justify-center">
               🔥 Deep Flow (34-66%)
             </div>
-            <div className="p-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900">
+            <div className="p-2 bg-indigo-50 border border-indigo-200 rounded-lg text-indigo-900 flex items-center justify-center">
               🚀 Velocity (67-99%)
             </div>
-            <div className="p-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900">
+            <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 flex items-center justify-center">
               🏆 Apex (100%)
             </div>
-            <div className="p-1.5 bg-purple-100 border border-purple-300 text-purple-950 font-black rounded-lg col-span-2 sm:col-span-1">
+            <div className="p-2 bg-purple-100 border border-purple-300 text-purple-950 font-bold rounded-lg col-span-2 sm:col-span-1 md:col-span-1 flex items-center justify-center">
               💥 Overdrive (&gt;100%)
             </div>
           </div>
         </div>
       </div>
 
-      {/* CENTRALIZED HABIT FOCUS HUB, TIME LOGGER, SLEEP, SCREEN & JOURNAL LOG */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
-        <div className="border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
+      {/* SECTION 1: HABIT FOCUS HUB & DAILY LOG (CLOSED BY DEFAULT, UNSET TARGET DROPDOWN) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div
+          onClick={() => setIsFocusHubExpanded(!isFocusHubExpanded)}
+          className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none border-b border-slate-100"
+        >
+          <div className="flex items-center gap-2">
+            <svg
+              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isFocusHubExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
+            </svg>
+            <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
               <span>⏱️</span>
               <span>Habit Focus Hub & Daily Log</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Log habit duration, track sleep/screen time, and write reflection notes
-            </p>
+            </span>
           </div>
+
           {isLogSaved && !isEditingLog && (
-            <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 flex items-center gap-1 self-start sm:self-auto">
-              ✓ Daily Log Saved
+            <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+              ✓ Log Saved
             </span>
           )}
         </div>
 
-        {/* SECTION 1: HABIT SELECTOR, STOPWATCH & MANUAL LOGGING (+15, +30, +60, +90, +120) */}
-        {timeSlotHabits.length > 0 ? (
-          <div className="space-y-4">
-            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
-                🎯 Select Target Non-Negotiable
-              </label>
-              <select
-                value={selectedHabitForLogger}
-                onChange={(e) => {
-                  setSelectedHabitForLogger(e.target.value);
-                  if (isTimerRunning) {
-                    setIsTimerRunning(false);
-                    setTimerSeconds(0);
-                  }
-                }}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer shadow-2xs"
-              >
-                {timeSlotHabits.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.emoji || '⚡'} {h.title} — Logged: {h.logged_duration_mins || 0} / {h.target_duration_mins || 0} mins
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* LIVE FOCUS STOPWATCH BOX */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
-                <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    ⏱️ Live Focus Stopwatch
-                  </span>
-                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
-                    {isTimerRunning ? 'Active Session' : 'Idle'}
-                  </span>
-                </div>
-
-                <div className="text-center py-2">
-                  <span className="font-mono text-3xl font-black text-slate-900 tracking-wider">
-                    {formatTimer(timerSeconds)}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-2 pt-1 border-t border-slate-200/60">
-                  <button
-                    type="button"
-                    onClick={() => setIsTimerRunning(!isTimerRunning)}
-                    className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer shadow-2xs ${
-                      isTimerRunning
-                        ? 'bg-amber-500 text-white hover:bg-amber-600'
-                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                    }`}
-                  >
-                    {isTimerRunning ? 'Pause Timer' : '▶ Start Timer'}
-                  </button>
-
-                  {timerSeconds > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleSaveLoggerTimer}
-                      className="px-3.5 py-2 text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 rounded-xl cursor-pointer shadow-2xs"
-                    >
-                      💾 Save
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsTimerRunning(false);
-                      setTimerSeconds(0);
+        {isFocusHubExpanded && (
+          <div className="p-3.5 sm:p-5 space-y-5 animate-fadeIn">
+            {timeSlotHabits.length > 0 ? (
+              <div className="space-y-3.5">
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    🎯 Select Target Non-Negotiable
+                  </label>
+                  <select
+                    value={selectedHabitForLogger}
+                    onChange={(e) => {
+                      setSelectedHabitForLogger(e.target.value);
+                      if (isTimerRunning) {
+                        setIsTimerRunning(false);
+                        setTimerSeconds(0);
+                      }
                     }}
-                    className="px-3 py-2 text-xs font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-all"
-                    title="Reset Stopwatch back to 00:00:00"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer shadow-2xs"
                   >
-                    🔄 Reset Timer
-                  </button>
-                </div>
-              </div>
-
-              {/* MANUAL DURATION LOGGING WITH PRESETS (+15, +30, +60, +90, +120) */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
-                <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    ✍️ Manual Duration Logging
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleResetLoggerMins}
-                    className="text-[10px] font-bold text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2 py-0.5 rounded cursor-pointer transition-all"
-                    title="Clear logged minutes for selected habit to 0"
-                  >
-                    Clear Today's Log (0m)
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold text-slate-400">Presets:</span>
-                    {[15, 30, 60, 90, 120].map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => setManualMinsLoggerInput(String(mins))}
-                        className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-300 hover:border-emerald-400 rounded-lg cursor-pointer transition-all"
-                      >
-                        +{mins}m
-                      </button>
+                    <option value="">-- Choose a Non-Negotiable to Log --</option>
+                    {timeSlotHabits.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.emoji || '⚡'} {h.title} — Logged: {h.logged_duration_mins || 0} / {h.target_duration_mins || 0}m
+                      </option>
                     ))}
-                  </div>
+                  </select>
+                </div>
 
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <input
-                        type="number"
-                        min="1"
-                        placeholder="Enter minutes (e.g. 45)"
-                        value={manualMinsLoggerInput}
-                        onChange={(e) => setManualMinsLoggerInput(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-                      />
-                      <span className="absolute right-3 top-2 text-[10px] font-bold text-slate-400">mins</span>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {/* LIVE FOCUS STOPWATCH BOX */}
+                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
+                    <div className="flex items-center justify-between border-b border-slate-200/80 pb-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        ⏱️ Live Focus Stopwatch
+                      </span>
+                      <span className="text-[9px] font-semibold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded">
+                        {isTimerRunning ? 'Active' : 'Idle'}
+                      </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleSaveLoggerManualMins}
-                      className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl cursor-pointer shadow-2xs transition-all"
-                    >
-                      + Add Log
-                    </button>
+                    <div className="text-center py-1">
+                      <span className="font-mono text-2xl sm:text-3xl font-bold text-slate-900 tracking-wider">
+                        {formatTimer(timerSeconds)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!selectedHabitForLogger && !isTimerRunning) {
+                            alert('Please select a target non-negotiable from the dropdown first.');
+                            return;
+                          }
+                          setIsTimerRunning(!isTimerRunning);
+                        }}
+                        className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all cursor-pointer shadow-2xs ${
+                          isTimerRunning
+                            ? 'bg-amber-500 text-white hover:bg-amber-600'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        }`}
+                      >
+                        {isTimerRunning ? 'Pause' : '▶ Start'}
+                      </button>
+
+                      {timerSeconds > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleSaveLoggerTimer}
+                          className="px-3 py-2 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-xl cursor-pointer shadow-2xs"
+                        >
+                          💾 Save
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTimerRunning(false);
+                          setTimerSeconds(0);
+                        }}
+                        className="px-2.5 py-2 text-xs font-medium text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-all"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* MANUAL DURATION LOGGING */}
+                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
+                    <div className="flex items-center justify-between border-b border-slate-200/80 pb-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        ✍️ Manual Duration Logging
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleResetLoggerMins}
+                        className="text-[9px] font-semibold text-rose-600 hover:text-rose-800 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded cursor-pointer transition-all"
+                      >
+                        Reset Log (0m)
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[9px] font-bold text-slate-400">Presets:</span>
+                        {[15, 30, 60, 90, 120].map((mins) => (
+                          <button
+                            key={mins}
+                            type="button"
+                            onClick={() => setManualMinsLoggerInput(String(mins))}
+                            className="px-2 py-0.5 text-[10px] font-semibold bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-300 rounded-lg cursor-pointer transition-all"
+                          >
+                            +{mins}m
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1">
+                          <input
+                            type="number"
+                            min="1"
+                            placeholder="Minutes"
+                            value={manualMinsLoggerInput}
+                            onChange={(e) => setManualMinsLoggerInput(e.target.value)}
+                            className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                          />
+                          <span className="absolute right-2.5 top-1.5 text-[10px] text-slate-400">m</span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={handleSaveLoggerManualMins}
+                          className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl cursor-pointer shadow-2xs transition-all shrink-0"
+                        >
+                          + Log
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-[9px] text-slate-400 italic">
+                      Updates habit progress bar & milestone tier immediately.
+                    </p>
                   </div>
                 </div>
-
-                <p className="text-[10px] font-medium text-slate-400 italic">
-                  Logged duration instantly updates habit progress bar & milestone tier.
-                </p>
               </div>
-            </div>
-          </div>
-        ) : (
-          <p className="text-xs text-slate-400 text-center py-2">
-            No time slot habits added yet. Add a time slot non-negotiable below to enable logging.
-          </p>
-        )}
-
-        {/* SECTION 2: SLEEP, SCREEN TIME & DAILY REFLECTION JOURNAL (INTEGRATED) */}
-        <div className="border-t border-slate-200/80 pt-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
-              📊 Daily Sleep, Screen Time & Reflection Journal
-            </h3>
-            {isLogSaved && !isEditingLog && (
-              <button
-                type="button"
-                onClick={() => setIsEditingLog(true)}
-                className="px-3 py-1 bg-white border border-slate-300 hover:border-slate-400 text-slate-800 text-xs font-bold rounded-xl cursor-pointer transition-all"
-              >
-                Edit Daily Log
-              </button>
+            ) : (
+              <p className="text-xs text-slate-400 text-center py-2">
+                No time slot non-negotiables added. Add one below to track focus sessions.
+              </p>
             )}
-          </div>
 
-          {isLogSaved && !isEditingLog ? (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-              <div className="grid grid-cols-2 gap-8">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
-                  <span className="text-lg font-black text-slate-900">{sleepHours || '0'} hrs</span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
-                  <span className="text-lg font-black text-slate-900">{screenTimeHours || '0'} hrs</span>
-                </div>
+            {/* DAILY SLEEP, SCREEN & JOURNAL */}
+            <div className="border-t border-slate-200/80 pt-4 space-y-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  📊 Daily Sleep, Screen & Reflection
+                </span>
+                {isLogSaved && !isEditingLog && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingLog(true)}
+                    className="px-2.5 py-1 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-xl cursor-pointer transition-all shadow-2xs"
+                  >
+                    Edit Log
+                  </button>
+                )}
               </div>
 
-              {journalNote && (
-                <div className="pt-2 border-t border-slate-200/80">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                    ✍️ Daily Comments & Reflection Note
-                  </span>
-                  <p className="text-xs font-medium text-slate-800 whitespace-pre-wrap leading-relaxed bg-white p-3 rounded-xl border border-slate-200">
-                    {journalNote}
-                  </p>
+              {isLogSaved && !isEditingLog ? (
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Sleep Duration</span>
+                      <span className="text-base sm:text-lg font-bold text-slate-900">{sleepHours || '0'} hrs</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Screen Time</span>
+                      <span className="text-base sm:text-lg font-bold text-slate-900">{screenTimeHours || '0'} hrs</span>
+                    </div>
+                  </div>
+
+                  {journalNote && (
+                    <div className="pt-2 border-t border-slate-200/80">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                        ✍️ Comments & Reflection
+                      </span>
+                      <p className="text-xs font-normal text-slate-800 whitespace-pre-wrap leading-relaxed bg-white p-2.5 rounded-xl border border-slate-200">
+                        {journalNote}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        Sleep Duration (Hours)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="e.g. 7.5"
+                        value={sleepHours}
+                        onChange={(e) => setSleepHours(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                        Screen Time (Hours)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="e.g. 4.0"
+                        value={screenTimeHours}
+                        onChange={(e) => setScreenTimeHours(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        ✍️ Reflection Notes
+                      </label>
+                      <span className="text-[9px] text-slate-400">
+                        {journalNote.length}/10,000
+                      </span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      maxLength={10000}
+                      placeholder="Wins, obstacles, energy, or mindset takeaways..."
+                      value={journalNote}
+                      onChange={(e) => setJournalNote(e.target.value)}
+                      className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 outline-none focus:border-emerald-600 resize-y bg-white"
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    {isEditingLog && (
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingLog(false)}
+                        className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={saveDailyLog}
+                      className="px-4 py-2 bg-slate-900 hover:bg-black text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer"
+                    >
+                      {isEditingLog ? 'Update Daily Log' : `Save Daily Log`}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Sleep Duration (Hours)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder="e.g. 7.5"
-                    value={sleepHours}
-                    onChange={(e) => setSleepHours(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Screen Time (Hours)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder="e.g. 4.0"
-                    value={screenTimeHours}
-                    onChange={(e) => setScreenTimeHours(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
-                  />
-                </div>
-              </div>
-
-              <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl text-xs text-blue-900 font-semibold">
-                💡 <strong>Health Targets:</strong> Sleep 7.0–9.0 hrs/night for neuro recovery; keep non-work screen time &lt; 2.0–3.0 hrs/day.
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
-                    ✍️ Daily Reflection & Comments (Max 10,000 Chars)
-                  </label>
-                  <span className={`text-[10px] font-bold ${journalNote.length > 9500 ? 'text-rose-600' : 'text-slate-400'}`}>
-                    {journalNote.length} / 10,000
-                  </span>
-                </div>
-                <textarea
-                  rows={4}
-                  maxLength={10000}
-                  placeholder="Log daily wins, obstacles encountered, mindset state, or key takeaways for today..."
-                  value={journalNote}
-                  onChange={(e) => setJournalNote(e.target.value)}
-                  className="w-full p-3.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600 leading-relaxed resize-y"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-1">
-                {isEditingLog && (
-                  <button
-                    type="button"
-                    onClick={() => setIsEditingLog(false)}
-                    className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={saveDailyLog}
-                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
-                >
-                  {isEditingLog ? 'Update Daily Log & Journal' : `Save Daily Log for ${selectedDate}`}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* DAILY NON-NEGOTIABLES LIST */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-xl font-black text-slate-900">Daily Non-Negotiables</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Tracking completion for {selectedDate}</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              resetHabitForm();
-              setShowAddModal(true);
-            }}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
-          >
-            + Add Habit
-          </button>
-        </div>
-
-        {aiHabitDiagnostics && (
-          <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 font-semibold flex items-center justify-between">
-            <span>💡 <strong>AI Micro-Habit Strategy:</strong> {aiHabitDiagnostics}</span>
-            <button
-              type="button"
-              onClick={() => setAiHabitDiagnostics(null)}
-              className="text-indigo-600 font-bold ml-2 cursor-pointer"
-            >
-              ✕
-            </button>
           </div>
         )}
+      </div>
 
-        {/* TIME SLOT NON-NEGOTIABLES */}
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
-            <span className="text-base">⏱️</span>
-            <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
-              Time Slot Non-Negotiables
-            </h3>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-              {timeSlotHabits.length}
+      {/* SECTION 2: DAILY NON-NEGOTIABLES (CLEAN CARDS & EXPLICIT DELETE BUTTONS) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div
+          onClick={() => setIsHabitsListExpanded(!isHabitsListExpanded)}
+          className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none"
+        >
+          <div className="flex items-center gap-2">
+            <svg
+              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isHabitsListExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
+            </svg>
+            <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
+              <span>📋</span>
+              <span>Daily Non-Negotiables</span>
+            </span>
+            <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+              {habits.length} Habits
             </span>
           </div>
+        </div>
 
-          {timeSlotHabits.length > 0 ? (
-            <div className="space-y-3">
-              {timeSlotHabits.map((habit) => {
-                const target = habit.target_duration_mins || 0;
-                const logged = habit.logged_duration_mins || 0;
-                const tier = getProgressMilestoneTier(logged, target);
+        {isHabitsListExpanded && (
+          <div className="p-3.5 sm:p-5 pt-0 space-y-5 border-t border-slate-100 animate-fadeIn">
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  resetHabitForm();
+                  setShowAddModal(true);
+                }}
+                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+              >
+                + Add Habit
+              </button>
+            </div>
 
-                return (
-                  <div
-                    key={habit.id}
-                    className={`p-4 rounded-2xl border transition-all space-y-2.5 ${
-                      habit.is_completed_today ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <span className="text-2xl">{habit.emoji || '⚡'}</span>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className={`text-sm font-bold ${
-                              habit.is_completed_today ? 'line-through text-slate-400' : 'text-slate-900'
-                            }`}>
-                              {habit.title}
-                            </span>
-                            {habit.is_completed_today && (
-                              <span className="text-[10px] font-bold bg-emerald-600 text-white px-2 py-0.5 rounded-md">
-                                Completed ✓
-                              </span>
-                            )}
+            {aiHabitDiagnostics && (
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 font-medium flex items-center justify-between">
+                <span>💡 <strong>AI Strategy:</strong> {aiHabitDiagnostics}</span>
+                <button
+                  type="button"
+                  onClick={() => setAiHabitDiagnostics(null)}
+                  className="text-indigo-600 font-bold ml-2 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* TIME SLOT NON-NEGOTIABLES */}
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-1.5 border-b border-slate-100 pb-1.5">
+                <span className="text-sm">⏱️</span>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  Time Slot Non-Negotiables ({timeSlotHabits.length})
+                </span>
+              </div>
+
+              {timeSlotHabits.length > 0 ? (
+                <div className="space-y-2.5">
+                  {timeSlotHabits.map((habit) => {
+                    const target = habit.target_duration_mins || 0;
+                    const logged = habit.logged_duration_mins || 0;
+                    const tier = getProgressMilestoneTier(logged, target);
+
+                    return (
+                      <div
+                        key={habit.id}
+                        className={`p-3 rounded-xl border transition-all space-y-2.5 ${
+                          habit.is_completed_today ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <span className="text-xl shrink-0 mt-0.5">{habit.emoji || '⚡'}</span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className={`text-xs sm:text-sm font-bold truncate ${
+                                  habit.is_completed_today ? 'line-through text-slate-400' : 'text-slate-900'
+                                }`}>
+                                  {habit.title}
+                                </span>
+                                {habit.is_completed_today && (
+                                  <span className="text-[9px] font-bold bg-emerald-600 text-white px-1.5 py-0.5 rounded">
+                                    Done ✓
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {habit.time_to_focus && (
+                                  <span className="text-[10px] font-medium text-slate-700 bg-slate-200/80 px-2 py-0.5 rounded">
+                                    🕒 {formatTo12Hour(habit.time_to_focus)}
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded">
+                                  {logged} / {target} mins
+                                </span>
+                              </div>
+                            </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 mt-1">
-                            {habit.time_to_focus && (
-                              <span className="text-[10px] font-bold text-slate-700 bg-slate-200/80 px-2 py-0.5 rounded">
-                                🕒 Schedule: {formatTo12Hour(habit.time_to_focus)}
-                              </span>
-                            )}
-                            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
-                              Logged Today: {logged} / {target} mins
-                            </span>
+                          <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-auto">
+                            <button
+                              type="button"
+                              onClick={() => runAiHabitDiagnostics(habit)}
+                              disabled={isDiagnosingHabit}
+                              className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg cursor-pointer hover:bg-indigo-100 transition-all"
+                            >
+                              Strategy
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(habit)}
+                              className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 hover:bg-slate-100 rounded-lg cursor-pointer"
+                            >
+                              Edit
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => habit.id && handleDeleteHabit(habit.id)}
+                              className="text-xs font-medium text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-2 py-1 rounded-lg cursor-pointer transition-all"
+                            >
+                              Delete
+                            </button>
                           </div>
                         </div>
+
+                        {target > 0 && (
+                          <div className="space-y-1 pt-1.5 border-t border-slate-200/60">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className={tier.style}>
+                                {tier.label}
+                              </span>
+                              <span className="font-semibold text-slate-600">{tier.pct}%</span>
+                            </div>
+
+                            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                              <div
+                                className={`h-full transition-all duration-500 rounded-full ${tier.barColor}`}
+                                style={{ width: `${Math.min(100, tier.pct)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 py-2 text-center">No time slot non-negotiables added.</p>
+              )}
+            </div>
+
+            {/* CHECKBOX NON-NEGOTIABLES */}
+            <div className="space-y-2.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center gap-1.5 border-b border-slate-100 pb-1.5">
+                <span className="text-sm">✅</span>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  Standard Habits ({markCompletedHabits.length})
+                </span>
+              </div>
+
+              {markCompletedHabits.length > 0 ? (
+                <div className="space-y-2">
+                  {markCompletedHabits.map((habit) => (
+                    <div
+                      key={habit.id}
+                      className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-2.5 ${
+                        habit.is_completed_today ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <span className="text-lg shrink-0">{habit.emoji || '⚡'}</span>
+                        <span className={`text-xs sm:text-sm font-bold truncate ${
+                          habit.is_completed_today ? 'line-through text-slate-400' : 'text-slate-900'
+                        }`}>
+                          {habit.title}
+                        </span>
                       </div>
 
-                      {/* CLEAN HABIT ROW CONTROLS */}
-                      <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => runAiHabitDiagnostics(habit)}
-                          disabled={isDiagnosingHabit}
-                          className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1.5 rounded-xl cursor-pointer"
+                          onClick={() => toggleHabitCompletion(habit)}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer ${
+                            habit.is_completed_today
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-500'
+                          }`}
                         >
-                          💡 AI Micro-Strategy
+                          {habit.is_completed_today ? 'Done ✓' : 'Complete'}
                         </button>
 
                         <button
                           type="button"
                           onClick={() => openEditModal(habit)}
-                          className="text-xs font-bold text-slate-600 hover:text-slate-900 px-2 py-1.5 hover:bg-slate-100 rounded-xl cursor-pointer"
+                          className="text-xs font-medium text-slate-600 hover:text-slate-900 px-1.5 py-1 cursor-pointer"
                         >
                           Edit
                         </button>
-
                         <button
                           type="button"
                           onClick={() => habit.id && handleDeleteHabit(habit.id)}
-                          className="text-xs font-bold text-rose-500 hover:text-rose-700 px-2 py-1.5 hover:bg-rose-50 rounded-xl cursor-pointer"
+                          className="text-xs font-medium text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-1.5 py-1 rounded-lg cursor-pointer transition-all"
                         >
                           Delete
                         </button>
                       </div>
                     </div>
-
-                    {/* INTERACTIVE MILESTONE PROGRESSION DISPLAY */}
-                    {target > 0 && (
-                      <div className="space-y-1.5 pt-2 border-t border-slate-200/60">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className={tier.style}>
-                            {tier.label}
-                          </span>
-                          <span className="font-bold text-slate-600">{tier.pct}% Complete</span>
-                        </div>
-
-                        <div className="w-full bg-slate-200/80 rounded-full h-2 overflow-hidden">
-                          <div
-                            className={`h-full transition-all duration-500 rounded-full ${tier.barColor}`}
-                            style={{ width: `${Math.min(100, tier.pct)}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="text-xs text-slate-400 py-3 text-center">No time slot non-negotiables added.</p>
-          )}
-        </div>
-
-        <hr className="border-slate-100" />
-
-        {/* MARK AS COMPLETED HABITS */}
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
-            <span className="text-base">✅</span>
-            <h3 className="text-sm font-black uppercase tracking-wider text-slate-800">
-              Mark it as Completed Non-Negotiables
-            </h3>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-              {markCompletedHabits.length}
-            </span>
-          </div>
-
-          {markCompletedHabits.length > 0 ? (
-            <div className="space-y-2.5">
-              {markCompletedHabits.map((habit) => (
-                <div
-                  key={habit.id}
-                  className={`p-4 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
-                    habit.is_completed_today ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="text-2xl">{habit.emoji || '⚡'}</span>
-                    <div>
-                      <span className={`text-sm font-bold block ${
-                        habit.is_completed_today ? 'line-through text-slate-400' : 'text-slate-900'
-                      }`}>
-                        {habit.title}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleHabitCompletion(habit)}
-                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                        habit.is_completed_today
-                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                          : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-500'
-                      }`}
-                    >
-                      {habit.is_completed_today ? 'Completed ✓' : 'Mark as Completed'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(habit)}
-                      className="text-xs font-bold text-slate-600 hover:text-slate-900 px-2 py-1.5 hover:bg-slate-100 rounded-xl cursor-pointer"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => habit.id && handleDeleteHabit(habit.id)}
-                      className="text-xs font-bold text-rose-500 hover:text-rose-700 px-2 py-1.5 hover:bg-rose-50 rounded-xl cursor-pointer"
-                    >
-                      Delete
-                    </button>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              ) : (
+                <p className="text-xs text-slate-400 py-2 text-center">No standard non-negotiables added.</p>
+              )}
             </div>
-          ) : (
-            <p className="text-xs text-slate-400 py-3 text-center">No standard non-negotiables added.</p>
-          )}
-        </div>
-
+          </div>
+        )}
       </div>
 
-      {/* ADD / EDIT HABIT DETAILS MODAL */}
+      {/* SECTION 3: UNDERSTAND THE PROTOCOL */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <div
+          onClick={() => setShowWhyHowSection(!showWhyHowSection)}
+          className="flex items-center justify-between gap-3 cursor-pointer select-none"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="text-lg shrink-0">💡</span>
+            <h3 className="text-xs sm:text-sm font-semibold text-slate-800 leading-snug">
+              Understand the Habit Protocol: Why It Matters & How to Win
+            </h3>
+          </div>
+          <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-xl border border-emerald-200 shrink-0 whitespace-nowrap">
+            {showWhyHowSection ? 'Hide Guide ▲' : 'Read Guide ▼'}
+          </span>
+        </div>
+
+        {showWhyHowSection && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 block">
+                1. Step 1: Execute Time Blocks
+              </span>
+              <p className="text-xs text-slate-600 font-normal leading-relaxed">
+                Log focus durations in the <strong>Habit Focus Hub</strong>. Track deep execution against the 16-hour productivity engine to cultivate momentum.
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-indigo-800 block">
+                2. Step 2: Micro-Habit Strategies
+              </span>
+              <p className="text-xs text-slate-600 font-normal leading-relaxed">
+                If motivation dips, tap <strong>Strategy</strong> to scale down your initial entry barrier to a 2-minute actionable trigger.
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-amber-800 block">
+                3. The 'Why': Compound Identity
+              </span>
+              <p className="text-xs text-slate-600 font-normal leading-relaxed">
+                Consistent habits reinforce your standards. Pairing daily reflection with sleep and screen tracking guarantees clear cognitive performance.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* MODAL: ADD / EDIT HABIT DETAILS */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-black text-slate-900">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-slate-900 border-b border-slate-100 pb-2">
               {editingHabit ? 'Edit Non-Negotiable' : 'Add Non-Negotiable'}
             </h3>
 
             <form onSubmit={handleSaveHabit} className="space-y-3">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Habit Title & Emoji *
                 </label>
                 
@@ -1083,7 +1161,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                   <button
                     type="button"
                     onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-                    className="text-xl p-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 transition-all cursor-pointer"
+                    className="text-xl p-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 transition-all cursor-pointer shrink-0"
                   >
                     {habitEmoji}
                   </button>
@@ -1091,15 +1169,15 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Wisdom Intake / Morning Meditation"
+                    placeholder="e.g. Wisdom Intake / Deep Work"
                     value={habitTitle}
                     onChange={(e) => setHabitTitle(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                   />
                 </div>
 
                 {showEmojiPicker && (
-                  <div className="mt-2 p-3 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-6 gap-2 max-h-40 overflow-y-auto">
+                  <div className="mt-2 p-2 bg-slate-50 border border-slate-200 rounded-xl grid grid-cols-6 gap-1.5 max-h-36 overflow-y-auto">
                     {EMOJI_PALETTE.map((emoji) => (
                       <button
                         type="button"
@@ -1108,7 +1186,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                           setHabitEmoji(emoji);
                           setShowEmojiPicker(false);
                         }}
-                        className={`text-xl p-1.5 rounded-lg transition-all text-center cursor-pointer ${
+                        className={`text-lg p-1 rounded-lg transition-all text-center cursor-pointer ${
                           habitEmoji === emoji ? 'bg-emerald-100 border border-emerald-400' : 'hover:bg-white'
                         }`}
                       >
@@ -1120,16 +1198,16 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                   Completion Mode *
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setHabitType('time_focused')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                    className={`py-1.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
                       habitType === 'time_focused'
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800 font-bold'
                         : 'border-slate-200 bg-slate-50 text-slate-600'
                     }`}
                   >
@@ -1138,55 +1216,55 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                   <button
                     type="button"
                     onClick={() => setHabitType('checkbox')}
-                    className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                    className={`py-1.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
                       habitType === 'checkbox'
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800 font-bold'
                         : 'border-slate-200 bg-slate-50 text-slate-600'
                     }`}
                   >
-                    Mark as Completed
+                    Checkbox
                   </button>
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Time Slot Schedule (HH:MM)
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Time Slot Schedule (Optional)
                 </label>
                 <input
                   type="time"
                   value={timeToFocus}
                   onChange={(e) => setTimeToFocus(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                 />
               </div>
 
               {habitType === 'time_focused' && (
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                     Target Focus Duration (Mins)
                   </label>
                   <input
                     type="number"
-                    placeholder="e.g. 90"
+                    placeholder="e.g. 60"
                     value={targetDurationMins}
                     onChange={(e) => setTargetDurationMins(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900 outline-none focus:border-emerald-600"
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                   />
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-3">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={resetHabitForm}
-                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl transition-all cursor-pointer"
+                  className="px-3.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-xs cursor-pointer"
+                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer"
                 >
                   Save Habit
                 </button>

@@ -66,17 +66,20 @@ interface GeneratedExercise {
 
 interface GeneratedSession {
   session_type: string;
+  duration_mins?: number;
   exercises: GeneratedExercise[];
 }
 
 interface GeneratedDayPlan {
   day_name: string;
+  date_str?: string;
   focus: string;
   sessions: GeneratedSession[];
 }
 
 interface BodyAuditReport {
   generation_time_str: string;
+  generation_duration_sec: number;
   alignment_score: number;
   status_headline: string;
   training_volume_diagnostic: string;
@@ -84,6 +87,8 @@ interface BodyAuditReport {
   body_composition_burn_delta: string;
   actionable_directive: string;
 }
+
+const WORKOUT_CATEGORIES = ['Strength', 'Cardio', 'HIIT', 'Flexibility', 'Sports'] as const;
 
 const DAILY_BODY_QUOTES = [
   { quote: "The body achieves what the mind believes. Discipline turns physical resistance into permanent power.", category: "Iron Mindset" },
@@ -100,25 +105,43 @@ const SPLIT_PROGRAM_PRESETS = [
     id: 'arnold',
     name: 'Classic Antagonist (Chest+Tri / Back+Bi / Legs+Shoulders)',
     description: 'High-volume hypertrophy split pairing complementary muscle groups. Features dedicated arm and shoulder isolation.',
-    badge: 'Classic Hypertrophy'
+    badge: 'Classic Hypertrophy',
+    recommended_days: '5-6 Days'
   },
   {
     id: 'ppl',
     name: 'Push / Pull / Legs (PPL 6-Day Protocol)',
     description: 'Evidence-based gold standard for fat loss & muscle retention. Stimulates major muscle groups 2x/week with 72h recovery.',
-    badge: 'Optimal Fat Loss'
+    badge: 'Optimal Fat Loss',
+    recommended_days: '6 Days'
   },
   {
     id: 'upper_lower',
     name: 'Upper Body / Lower Body (4-Day Frequency)',
     description: 'High-intensity compound lift structure with 3 dedicated recovery/cardio days. Ideal for demanding weekly schedules.',
-    badge: 'Strength & Recovery'
+    badge: 'Strength & Recovery',
+    recommended_days: '4 Days'
   },
   {
     id: 'full_body',
     name: 'Full Body Compound Circuit (3–4 Day Frequency)',
     description: 'Maximizes caloric burn per hour via high-density multi-joint compound movements and metabolic conditioning.',
-    badge: 'High Calorie Burn'
+    badge: 'High Calorie Burn',
+    recommended_days: '3-4 Days'
+  },
+  {
+    id: 'catchup_2day',
+    name: '2-Day Catch-Up Blitz (Upper Density / Lower Density)',
+    description: 'Missed workouts earlier this week? Compress volume into 2 high-yield sessions to reset training momentum before next week.',
+    badge: '⚡ 2-Day Catch-Up',
+    recommended_days: '2 Days'
+  },
+  {
+    id: 'catchup_3day',
+    name: '3-Day Re-Ignite Split (Full Body A / B / MetCon)',
+    description: 'Designed for short weeks or missed cycles. Stimulates the entire physique across 3 focused days to prevent strength loss.',
+    badge: '⚡ 3-Day Reset',
+    recommended_days: '3 Days'
   }
 ];
 
@@ -197,9 +220,15 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   const [isAiPlannerExpanded, setIsAiPlannerExpanded] = useState<boolean>(false);
   const [isLoggedWorkoutsExpanded, setIsLoggedWorkoutsExpanded] = useState<boolean>(false);
 
-  // AI Body & Performance Feedback State
+  // Rest Day Tracker State
+  const [isRestDay, setIsRestDay] = useState<boolean>(false);
+  const [trailingRestDaysCount, setTrailingRestDaysCount] = useState<number>(0);
+
+  // AI Body Feedback State & Stopwatch
   const [aiBodyReport, setAiBodyReport] = useState<BodyAuditReport | null>(null);
   const [isGeneratingAudit, setIsGeneratingAudit] = useState<boolean>(false);
+  const [auditSeconds, setAuditSeconds] = useState<number>(0);
+  const [reportCompletedSecs, setReportCompletedSecs] = useState<number | null>(null);
 
   // 3. Multi-Set Weight Lifted State
   const [setRows, setSetRows] = useState<SetRow[]>([
@@ -213,14 +242,17 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   const [planToDate, setPlanToDate] = useState<string>(() => addDaysToLocalDate(getLocalDateString(), 6));
   const [selectedSplitType, setSelectedSplitType] = useState<string>('arnold');
   const [workoutLocation, setWorkoutLocation] = useState<'Gym' | 'Home'>('Gym');
-  const [dailyFrequency, setDailyFrequency] = useState<'1 time' | '2 times'>('1 time');
+  const [dailyFrequency, setDailyFrequency] = useState<'1 time' | '2 times'>('2 times');
   const [experienceLevel, setExperienceLevel] = useState<'trained' | 'beginner'>('trained');
-  const [customWorkoutAdjustment, setCustomWorkoutAdjustment] = useState<string>('Include 2 direct Core/Abs circuits');
+  const [customWorkoutAdjustment, setCustomWorkoutAdjustment] = useState<string>(
+    'Include 2 direct Core/Abs circuits. Tuesday only 20 min light session.'
+  );
   const [selectedDayPlanIndex, setSelectedDayPlanIndex] = useState<number>(0);
 
-  // AI Generation Timer State
+  // AI Schedule Timer & Completion Note
   const [isGeneratingPlan, setIsGeneratingPlan] = useState<boolean>(false);
   const [generationSeconds, setGenerationSeconds] = useState<number>(0);
+  const [planCompletedSecs, setPlanCompletedSecs] = useState<number | null>(null);
   const [aiWeeklyPlan, setAiWeeklyPlan] = useState<GeneratedDayPlan[]>([]);
   const [aiCoachingAdvice, setAiCoachingAdvice] = useState<string | null>(null);
   const [modifyingExId, setModifyingExId] = useState<string | null>(null);
@@ -281,6 +313,17 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
   }, [isGeneratingPlan]);
 
   useEffect(() => {
+    let interval: any = null;
+    if (isGeneratingAudit) {
+      interval = setInterval(() => setAuditSeconds((s) => s + 1), 1000);
+    } else {
+      setAuditSeconds(0);
+      clearInterval(interval);
+    }
+    return () => clearInterval(interval);
+  }, [isGeneratingAudit]);
+
+  useEffect(() => {
     fetchWorkoutLibrary();
     fetchLatestBodyMetrics();
     fetchMetricHistory();
@@ -292,15 +335,33 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     fetchDailyWorkouts(selectedDate);
     fetchCompulsoryWorkouts(selectedDate);
     fetchDailyCalorieTarget(selectedDate);
+    fetchRestDayStatus(selectedDate);
+    fetchTrailingRestDaysCount(selectedDate);
   }, [selectedDate, userId]);
 
+  // AUTO-CLEAN EXPIRED SCHEDULE WEEKS & SYNC CURRENT DAY
   const loadCachedWeeklyPlan = () => {
     const cached = localStorage.getItem(`zeno_ai_plan_${userId}`);
     const cachedAdvice = localStorage.getItem(`zeno_ai_coaching_${userId}`);
+    const todayStr = getLocalDateString();
+
     if (cached) {
       try {
-        const parsed = JSON.parse(cached);
+        const parsed: GeneratedDayPlan[] = JSON.parse(cached);
+        const planDates = parsed.map((d) => d.date_str).filter(Boolean);
+        const lastPlanDate = planDates[planDates.length - 1];
+
+        if (lastPlanDate && lastPlanDate < todayStr) {
+          localStorage.removeItem(`zeno_ai_plan_${userId}`);
+          localStorage.removeItem(`zeno_ai_coaching_${userId}`);
+          setAiWeeklyPlan([]);
+          setAiCoachingAdvice(null);
+          return;
+        }
+
         setAiWeeklyPlan(parsed);
+        const matchIdx = parsed.findIndex((d) => d.date_str === todayStr);
+        setSelectedDayPlanIndex(matchIdx !== -1 ? matchIdx : 0);
       } catch (e) {}
     }
     if (cachedAdvice) setAiCoachingAdvice(cachedAdvice);
@@ -308,7 +369,74 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
   const loadCachedBodyReport = (dateStr: string) => {
     const cached = localStorage.getItem(`zeno_body_report_${userId}_${dateStr}`);
-    setAiBodyReport(cached ? JSON.parse(cached) : null);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        setAiBodyReport(parsed);
+        setReportCompletedSecs(parsed.generation_duration_sec || null);
+      } catch (e) {}
+    } else {
+      setAiBodyReport(null);
+    }
+  };
+
+  const fetchRestDayStatus = async (dateStr: string) => {
+    try {
+      const { data } = await supabase
+        .from('rest_day_logs')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('log_date', dateStr)
+        .maybeSingle();
+
+      if (data) {
+        setIsRestDay(true);
+      } else {
+        const localRest = localStorage.getItem(`zeno_rest_day_${userId}_${dateStr}`);
+        setIsRestDay(!!localRest);
+      }
+    } catch (e) {
+      const localRest = localStorage.getItem(`zeno_rest_day_${userId}_${dateStr}`);
+      setIsRestDay(!!localRest);
+    }
+  };
+
+  const fetchTrailingRestDaysCount = async (dateStr: string) => {
+    try {
+      const startDate = addDaysToLocalDate(dateStr, -6);
+      const { data } = await supabase
+        .from('rest_day_logs')
+        .select('log_date')
+        .eq('user_id', userId)
+        .gte('log_date', startDate)
+        .lte('log_date', dateStr);
+
+      setTrailingRestDaysCount(data ? data.length : 0);
+    } catch (e) {
+      setTrailingRestDaysCount(0);
+    }
+  };
+
+  const toggleRestDayStatus = async () => {
+    const newStatus = !isRestDay;
+    setIsRestDay(newStatus);
+
+    if (newStatus) {
+      localStorage.setItem(`zeno_rest_day_${userId}_${selectedDate}`, 'true');
+      try {
+        await supabase.from('rest_day_logs').upsert({
+          user_id: userId,
+          log_date: selectedDate,
+          notes: 'Active Rest & Recovery Day',
+        }, { onConflict: 'user_id,log_date' });
+      } catch (e) {}
+    } else {
+      localStorage.removeItem(`zeno_rest_day_${userId}_${selectedDate}`);
+      try {
+        await supabase.from('rest_day_logs').delete().eq('user_id', userId).eq('log_date', selectedDate);
+      } catch (e) {}
+    }
+    fetchTrailingRestDaysCount(selectedDate);
   };
 
   const fetchWorkoutLibrary = async () => {
@@ -331,6 +459,8 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
         { user_id: userId, name: 'Overhead Shoulder Press', category: 'Strength' },
         { user_id: userId, name: 'Hanging Leg Raises', category: 'Strength' },
         { user_id: userId, name: 'Treadmill Incline Walk', category: 'Cardio' },
+        { user_id: userId, name: 'Badminton / Tennis Match', category: 'Sports' },
+        { user_id: userId, name: 'Football / Soccer Training', category: 'Sports' },
         { user_id: userId, name: 'Burpee HIIT Circuit', category: 'HIIT' },
       ];
       await supabase.from('workout_library').insert(defaultWorkouts);
@@ -468,15 +598,12 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
     try {
       const apiKey = getApiKey();
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Estimate realistic moderate calorie burn for intermittent daily sets:
-      - Exercise: "${newCompulsoryName.trim()}" (${newCompulsoryDetails.trim()})
-      - User Weight: ${userW} kg, Category: ${newCompulsoryCategory}
+      const prompt = `Estimate moderate calorie burn: Exercise: "${newCompulsoryName.trim()}" (${newCompulsoryDetails.trim()}), User Weight: ${userW} kg, Category: ${newCompulsoryCategory}.
       Return ONLY JSON: {"calories_burned": integer}`;
 
       const response = await callGeminiWithRetry(() =>
         ai.models.generateContent({ model: 'gemini-3.5-flash', contents: prompt })
       );
-
       let text = response.text?.replace(/```json/g, '').replace(/```/g, '').trim() || '';
       const match = text.match(/\{[\s\S]*\}/);
       if (match) {
@@ -645,6 +772,7 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
     let metMultiplier = 5.5;
     if (resolvedCategory === 'Cardio') metMultiplier = 8.5;
+    else if (resolvedCategory === 'Sports') metMultiplier = 8.0;
     else if (resolvedCategory === 'HIIT') metMultiplier = 9.5;
     else if (resolvedCategory === 'Flexibility') metMultiplier = 3.0;
 
@@ -685,6 +813,8 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
 
   const handleGenerateBodyReport = async () => {
     setIsGeneratingAudit(true);
+    const startTime = Date.now();
+
     try {
       const apiKey = getApiKey();
       if (!apiKey) {
@@ -696,34 +826,41 @@ export function BodyChallengeTab({ userId }: { userId: string }) {
       const currentTimeLocal = formatTo12Hour(getLocalTimeString());
       const ai = new GoogleGenAI({ apiKey });
 
-      const prompt = `You are a clinical exercise physiologist and strength coach analyzing a trainee's physical progress.
+      const prompt = `You are a clinical exercise physiologist and high-performance coach analyzing a trainee's physical progress.
 
 USER PHYSIOLOGY & WORKOUT STATUS:
 - Local Time: ${currentTimeLocal} (${getUserTimezone()})
-- Log Date: ${selectedDate}
-- Body Metrics: Weight: ${latestMetric?.weight_kg || 100.45} kg | Height: ${latestMetric?.height_cm || 175} cm | Body Fat %: ${latestMetric?.body_fat_pct || 26.2}% | Target Weight: ${latestMetric?.target_weight_kg || 82} kg
+- Selected Date: ${selectedDate} (Today: ${getLocalDateString()})
+- Is Today Logged as Rest Day? ${isRestDay ? 'YES (Active Recovery)' : 'NO'}
+- Trailing 7-Day Rest Days Count: ${trailingRestDaysCount} Rest Days logged this week.
+- Body Metrics: Weight: ${latestMetric?.weight_kg || 100.45} kg | Height: ${latestMetric?.height_cm || 175} cm | Target Weight: ${latestMetric?.target_weight_kg || 82} kg
 - Burn Goal: Target Burn: ${targetBurnCals} kcal | Burned Today: ${actualCaloriesBurned} kcal
-- Workouts Today: ${dailyWorkouts.map(w => `${w.workout_name} (${w.reps_per_set || ''} - ${w.calories_burned} kcal)`).join('; ') || 'No training sessions logged yet'}
-- Daily Compulsory Checklist: ${completedCompulsoryIds.size} of ${compulsoryWorkouts.length} completed
-- Transformation Pace: ${transformationPace}
+- Workouts Logged Today: ${dailyWorkouts.map(w => `${w.workout_name} (${w.reps_per_set || ''} - ${w.calories_burned} kcal)`).join('; ') || (isRestDay ? 'Rest Day Protocol Active' : 'No workouts logged yet')}
+- Compulsory Habits Done: ${completedCompulsoryIds.size}/${compulsoryWorkouts.length}
 
-TASK:
-Provide an expert, motivating, and highly actionable diagnostic report for their training, recovery, and body recomposition.
+COACHING RULES:
+1. REST DAY AWARENESS:
+   - If user logged 2-3 rest days this week: Praise intentional recovery, but instruct them firmly on how to prevent detraining by hitting remaining workouts with high intensity.
+   - If user has 4+ rest days this week: Call out the drop in training frequency and suggest an immediate 2-day or 3-day catch-up split.
+   - If today is a Rest Day with light walking/stretching: Affirm active recovery and instruct them to focus on hydration and mobility.
+2. TIMING & DIRECTIVES:
+   - Provide concrete, encouraging, and clear directives to hit their target weight of ${latestMetric?.target_weight_kg || 82} kg.
 
 Return ONLY a valid JSON object matching:
 {
-  "alignment_score": integer (0 to 100 representing physical discipline),
+  "alignment_score": integer (0 to 100),
   "status_headline": "Short punchy status headline",
-  "training_volume_diagnostic": "2 concise sentences evaluating today's training volume, sets, intensity, or the lack thereof against the daily ${targetBurnCals} kcal goal.",
-  "progression_recovery_status": "2 concise sentences explaining progressive overload load management, CNS recovery, or streak maintenance.",
-  "body_composition_burn_delta": "2 concise sentences correlating daily calorie burn with their current weight (${latestMetric?.weight_kg || 100.45} kg) and path to target (${latestMetric?.target_weight_kg || 82} kg).",
-  "actionable_directive": "1 immediate, high-priority workout, mobility, or recovery step to execute."
+  "training_volume_diagnostic": "2 concise sentences evaluating physical volume, sets, or intentional rest day pacing.",
+  "progression_recovery_status": "2 concise sentences addressing rest day balance (noting the ${trailingRestDaysCount} rest days this week) and training consistency.",
+  "body_composition_burn_delta": "2 concise sentences correlating caloric burn with current weight (${latestMetric?.weight_kg || 100.45} kg) and path to target (${latestMetric?.target_weight_kg || 82} kg).",
+  "actionable_directive": "1 immediate high-priority training or recovery directive."
 }`;
 
       const response = await callGeminiWithRetry(() =>
         ai.models.generateContent({ model: 'gemini-3.5-flash', contents: prompt })
       );
 
+      const elapsedSec = parseFloat(((Date.now() - startTime) / 1000).toFixed(1));
       let cleanText = response.text || '';
       cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
 
@@ -732,15 +869,17 @@ Return ONLY a valid JSON object matching:
         const parsed = JSON.parse(jsonMatch[0]);
         const report: BodyAuditReport = {
           generation_time_str: currentTimeLocal,
+          generation_duration_sec: elapsedSec,
           alignment_score: Math.min(100, Math.max(0, parseInt(parsed.alignment_score, 10) || 85)),
           status_headline: parsed.status_headline || 'Physical Training Protocol Active',
           training_volume_diagnostic: parsed.training_volume_diagnostic || 'Active physical output is tracking steadily.',
           progression_recovery_status: parsed.progression_recovery_status || 'Maintain progressive overload while monitoring joint recovery.',
           body_composition_burn_delta: parsed.body_composition_burn_delta || 'Caloric expenditure supports targeted fat loss.',
-          actionable_directive: parsed.actionable_directive || 'Complete your scheduled daily workout protocol.',
+          actionable_directive: parsed.actionable_directive || 'Complete your scheduled training protocol.',
         };
 
         setAiBodyReport(report);
+        setReportCompletedSecs(elapsedSec);
         localStorage.setItem(`zeno_body_report_${userId}_${selectedDate}`, JSON.stringify(report));
       }
     } catch (err) {
@@ -750,8 +889,10 @@ Return ONLY a valid JSON object matching:
     }
   };
 
+  // ENHANCED PROMPT: RAW NOTE PARSING & STRICT MULTI-SESSION ENFORCEMENT
   const handleGenerateAiWorkoutPlan = async () => {
     setIsGeneratingPlan(true);
+    const startTime = Date.now();
 
     try {
       const apiKey = getApiKey();
@@ -762,41 +903,64 @@ Return ONLY a valid JSON object matching:
       }
 
       const selectedPreset = SPLIT_PROGRAM_PRESETS.find((p) => p.id === selectedSplitType) || SPLIT_PROGRAM_PRESETS[0];
+      const isTwoSessions = dailyFrequency === '2 times';
 
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `You are an elite strength coach. Generate a tailored daily workout schedule from ${planFromDate} to ${planToDate} in timezone "${getUserTimezone()}".
+      const prompt = `You are an elite clinical exercise physiologist and strength & conditioning director. Generate a customized workout schedule from ${planFromDate} to ${planToDate} in timezone "${getUserTimezone()}".
 
-USER PROFILE & METRICS:
-- Height: ${heightCm || '175'} cm | Current Weight: ${weightKg || '100.45'} kg | Target Weight: ${targetWeightCustom || '82'} kg
-- Experience Level: ${experienceLevel === 'trained' ? 'Consistent Lifter' : 'Beginner (Adaptation Phase)'}
-- Selected Split Program: "${selectedPreset.name}" (${selectedPreset.badge})
+TRAINEE METRICS & SETTINGS:
+- Current System Date: ${getLocalDateString()}
+- Trainee Body Weight: ${latestMetric?.weight_kg || 100.45} kg | Target Weight: ${latestMetric?.target_weight_kg || 82} kg
+- Experience Level: ${experienceLevel}
+- Split Program Preset: "${selectedPreset.name}" (${selectedPreset.badge})
 - Location: ${workoutLocation}
-- Daily Frequency: ${dailyFrequency === '2 times' ? '2 Sessions/Day (Morning Cardio/HIIT + Core & Evening Strength)' : '1 Session/Day (Strength + Core)'}
-- Custom Adjustments: "${customWorkoutAdjustment}"
+- Daily Session Frequency: ${dailyFrequency} (MANDATORY REQUIREMENT: See rule 1)
 
-CRITICAL PROGRAMMING INSTRUCTIONS:
-1. If Daily Frequency is "2 times":
-   - "Morning Session" MUST be dedicated to Fasted/Zone-2 Cardio or HIIT (20–30 mins) + Direct Core/Abs.
-   - "Evening Session" MUST be dedicated to primary Strength Lifting exercises.
-2. If Daily Frequency is "1 time":
-   - Include the complete strength workout plus 1 core/abs exercise at the end.
-3. If Beginner: prescribe 2-3 sets per exercise (RPE 6-7). If Trained: prescribe progressive overload (3-4 sets, RPE 8-9).
+RAW USER CUSTOM DIRECTIVES & CONSTRAINTS:
+"${customWorkoutAdjustment || 'Standard progressive overload'}"
 
-Return ONLY a JSON object:
+CRITICAL INSTRUCTIONS:
+1. SESSION COUNT RULES (MANDATORY):
+   ${isTwoSessions
+     ? `- Because Daily Frequency is "2 times", EVERY SINGLE DAY in the "days" array MUST contain an array of EXACTLY TWO (2) session objects in the "sessions" field:
+       * Session 1 (Morning): Dedicated to Fasted Cardio / HIIT / Sports / Core & Mobility (20-30 mins).
+       * Session 2 (Evening): Dedicated to Main Strength Lifting & Hypertrophy of that day's split (40-50 mins).`
+     : `- Because Daily Frequency is "1 time", EVERY SINGLE DAY in the "days" array MUST contain EXACTLY ONE (1) session object in the "sessions" field: "Main Training Session".`}
+
+2. PARSING USER'S RAW CUSTOM NOTES:
+   - Read the user's custom notes: "${customWorkoutAdjustment}".
+   - If the user specified constraints like "Wednesday only 20 min light session", "Friday heavy leg press", or "Sunday sports/badminton", you MUST tailor that specific day's session volume, duration, and exercise selection to obey their raw notes.
+
+3. DATE CONSTRAINTS:
+   - Generate an array covering all days from ${planFromDate} to ${planToDate}. Each day object must contain:
+     * "day_name": e.g. "Day 1 (${planFromDate})"
+     * "date_str": "YYYY-MM-DD"
+     * "focus": "Muscle target / split focus"
+     * "sessions": Array of session objects (must have ${isTwoSessions ? '2 sessions' : '1 session'})
+
+Return ONLY a valid JSON object matching this schema:
 {
-  "coaching_advice": "2 concise sentences explaining why this split architecture optimizes their fat loss, muscle retention, and cardiovascular conditioning.",
+  "coaching_advice": "2 concise sentences explaining why this split architecture aligns with their raw constraints and target goals.",
   "days": [
     {
-      "day_name": "Monday (${planFromDate})",
-      "focus": "Chest & Triceps",
+      "day_name": "Day 1 (${planFromDate})",
+      "date_str": "${planFromDate}",
+      "focus": "Target Split Focus",
       "sessions": [
         {
-          "session_type": "${dailyFrequency === '2 times' ? 'Morning Cardio & Core' : 'Main Workout'}",
+          "session_type": "${isTwoSessions ? 'Morning Session: Cardio & Core' : 'Main Training Session'}",
+          "duration_mins": ${isTwoSessions ? 25 : 50},
           "exercises": [
-            { "id": "d1-ex1", "name": "Incline Dumbbell Press", "details": "4 sets x 10 reps @ 24kg" },
-            { "id": "d1-ex2", "name": "Cable Tricep Pushdown", "details": "3 sets x 12 reps" }
+            { "id": "d1-s1-e1", "name": "Exercise Name", "details": "3 sets x 12 reps @ RPE 8 (Rest 60s)" }
           ]
-        }
+        }${isTwoSessions ? `,
+        {
+          "session_type": "Evening Session: Heavy Strength Lifting",
+          "duration_mins": 45,
+          "exercises": [
+            { "id": "d1-s2-e1", "name": "Primary Compound Lift", "details": "4 sets x 8 reps @ 60kg (Rest 90s)" }
+          ]
+        }` : ''}
       ]
     }
   ]
@@ -806,6 +970,7 @@ Return ONLY a JSON object:
         ai.models.generateContent({ model: 'gemini-3.5-flash', contents: prompt })
       );
 
+      const elapsedSec = parseFloat(((Date.now() - startTime) / 1000).toFixed(1));
       let text = response.text?.replace(/```json/g, '').replace(/```/g, '').trim() || '';
       const jsonMatch = text.match(/\{[\s\S]*\}/);
 
@@ -813,10 +978,12 @@ Return ONLY a JSON object:
         const parsed = JSON.parse(jsonMatch[0]);
         setAiWeeklyPlan(parsed.days || []);
         setAiCoachingAdvice(parsed.coaching_advice || '');
+        setPlanCompletedSecs(elapsedSec);
         localStorage.setItem(`zeno_ai_plan_${userId}`, JSON.stringify(parsed.days || []));
         localStorage.setItem(`zeno_ai_coaching_${userId}`, parsed.coaching_advice || '');
         
-        const matchIdx = (parsed.days || []).findIndex((d: any) => d.day_name.includes(selectedDate));
+        const todayStr = getLocalDateString();
+        const matchIdx = (parsed.days || []).findIndex((d: any) => d.date_str === todayStr);
         setSelectedDayPlanIndex(matchIdx !== -1 ? matchIdx : 0);
       }
     } catch (err) {
@@ -1007,14 +1174,28 @@ Return ONLY a JSON object:
         </p>
       </div>
 
-      {/* 2. GLOBAL ACTIVE DATE SELECTOR */}
+      {/* 2. GLOBAL ACTIVE DATE & REST DAY ACTION BAR */}
       <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-semibold text-slate-900">🏋️ Active Log Date:</span>
           <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
             {selectedDate}
           </span>
+
+          <button
+            type="button"
+            onClick={toggleRestDayStatus}
+            className={`px-3 py-1 text-xs font-semibold rounded-xl border transition-all cursor-pointer flex items-center gap-1.5 ${
+              isRestDay
+                ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
+            }`}
+          >
+            <span>🛌</span>
+            <span>{isRestDay ? 'Rest Day Active ✓' : 'Mark as Rest Day'}</span>
+          </button>
         </div>
+
         <div className="flex items-center gap-2">
           <label className="text-xs font-medium text-slate-600 shrink-0">Select Date:</label>
           <input
@@ -1026,7 +1207,7 @@ Return ONLY a JSON object:
         </div>
       </div>
 
-      {/* 3. BASELINE BODY METRICS & TARGETS (CLEAN ACTION BUTTONS & 3X2 GRID) */}
+      {/* 3. BASELINE BODY METRICS & TARGETS */}
       <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
@@ -1163,7 +1344,7 @@ Return ONLY a JSON object:
           </form>
         )}
 
-        {/* 3X2 CLEAN METRIC TILES GRID */}
+        {/* 3X2 METRIC TILES */}
         {latestMetric ? (
           <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5">
             <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col justify-between space-y-1">
@@ -1288,6 +1469,12 @@ Return ONLY a JSON object:
               <span>AI Suggestions & Feedback</span>
             </span>
           </div>
+
+          {reportCompletedSecs !== null && (
+            <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+              ⚡ Generated in {reportCompletedSecs}s
+            </span>
+          )}
         </div>
 
         {isAiReportExpanded && (
@@ -1307,8 +1494,14 @@ Return ONLY a JSON object:
                 disabled={isGeneratingAudit}
                 className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
               >
-                <span>⚡</span>
-                <span>{isGeneratingAudit ? `Analyzing...` : aiBodyReport ? `Refresh AI Report` : `Generate AI Report`}</span>
+                {isGeneratingAudit ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Analyzing ({auditSeconds}s)...</span>
+                  </>
+                ) : (
+                  <span>⚡ {aiBodyReport ? 'Refresh AI Report' : 'Generate AI Report'}</span>
+                )}
               </button>
             </div>
 
@@ -1322,7 +1515,7 @@ Return ONLY a JSON object:
                     <div>
                       <span className="text-xs sm:text-sm font-bold text-slate-900 block">{aiBodyReport.status_headline}</span>
                       <span className="text-[10px] font-medium text-emerald-800">
-                        🕒 Generated at {aiBodyReport.generation_time_str}
+                        🕒 Generated at {aiBodyReport.generation_time_str} • Generated in {aiBodyReport.generation_duration_sec}s
                       </span>
                     </div>
                   </div>
@@ -1344,7 +1537,7 @@ Return ONLY a JSON object:
 
                   <div className="p-3.5 bg-white border border-slate-200 border-l-4 border-l-indigo-500 rounded-xl space-y-1 shadow-2xs">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-800 block">
-                      2. Overload & Recovery Status
+                      2. Discipline & Rest Days ({trailingRestDaysCount} Days)
                     </span>
                     <p className="text-xs text-slate-700 leading-relaxed font-normal">
                       {aiBodyReport.progression_recovery_status}
@@ -1373,7 +1566,7 @@ Return ONLY a JSON object:
             ) : (
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
                 <p className="text-xs font-semibold text-slate-800">No report generated yet for today.</p>
-                <p className="text-[11px] text-slate-500">Tap "Generate AI Report" above to review physiological feedback and training directives.</p>
+                <p className="text-[11px] text-slate-500">Tap "Generate AI Report" above to review volume diagnostics, rest day balance, and training directives.</p>
               </div>
             )}
           </div>
@@ -1500,7 +1693,6 @@ Return ONLY a JSON object:
 
         {isTrackerExpanded && (
           <div className="p-3.5 sm:p-5 pt-0 space-y-4 border-t border-slate-100">
-            {/* Daily Burn Bar */}
             <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden mt-3">
               <div
                 className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
@@ -1508,7 +1700,6 @@ Return ONLY a JSON object:
               />
             </div>
 
-            {/* INLINE WORKOUT LIBRARY DRAWER */}
             {showLibraryDrawer && (
               <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -1531,10 +1722,9 @@ Return ONLY a JSON object:
                       className="px-2 py-1 text-xs font-medium border border-slate-300 rounded-lg bg-white outline-none"
                     >
                       <option value="All">All Categories</option>
-                      <option value="Strength">Strength</option>
-                      <option value="Cardio">Cardio</option>
-                      <option value="HIIT">HIIT</option>
-                      <option value="Flexibility">Flexibility</option>
+                      {WORKOUT_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -1587,7 +1777,7 @@ Return ONLY a JSON object:
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="relative">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Exercise Name *
+                    Exercise / Movement Name *
                   </label>
                   <input
                     type="text"
@@ -1640,10 +1830,9 @@ Return ONLY a JSON object:
                     onChange={(e) => setWorkoutCategory(e.target.value)}
                     className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all cursor-pointer"
                   >
-                    <option value="Strength">Strength Training</option>
-                    <option value="Cardio">Cardio / Running</option>
-                    <option value="HIIT">HIIT / Circuit</option>
-                    <option value="Flexibility">Flexibility / Yoga</option>
+                    {WORKOUT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
                   </select>
                 </div>
 
@@ -1767,6 +1956,12 @@ Return ONLY a JSON object:
               <span>AI Workout Schedule Generator</span>
             </span>
           </div>
+
+          {planCompletedSecs !== null && (
+            <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+              ⚡ Generated in {planCompletedSecs}s
+            </span>
+          )}
         </div>
 
         {isAiPlannerExpanded && (
@@ -1775,22 +1970,28 @@ Return ONLY a JSON object:
               
               {/* SPLIT PRESET CARDS */}
               <div className="space-y-2">
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600">
-                  Select Split Protocol *
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    Select Split Protocol (Full Week or Short Catch-Up) *
+                  </label>
+                  <span className="text-[10px] font-medium text-slate-500">
+                    {trailingRestDaysCount > 3 ? `⚠️ ${trailingRestDaysCount} rest days detected: Try a Catch-Up split!` : ''}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                   {SPLIT_PROGRAM_PRESETS.map((preset) => (
                     <div
                       key={preset.id}
                       onClick={() => setSelectedSplitType(preset.id)}
-                      className={`p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between space-y-1 ${
+                      className={`p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between space-y-1.5 ${
                         selectedSplitType === preset.id
                           ? 'bg-emerald-50 border-emerald-500 shadow-2xs'
                           : 'bg-white border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-900">{preset.name}</span>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold text-slate-900 truncate">{preset.name}</span>
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
                           {preset.badge}
                         </span>
@@ -1798,6 +1999,9 @@ Return ONLY a JSON object:
                       <p className="text-[10px] text-slate-500 font-normal leading-relaxed">
                         {preset.description}
                       </p>
+                      <span className="text-[9px] font-semibold text-emerald-800">
+                        🗓️ Recommended Window: {preset.recommended_days}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1876,7 +2080,7 @@ Return ONLY a JSON object:
 
               <div>
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Custom Adjustments (e.g. "Focus on upper chest", "Include direct core")
+                  Custom Adjustments (e.g. "Focus on chest & core", "Include sports conditioning")
                 </label>
                 <input
                   type="text"
@@ -2091,7 +2295,9 @@ Return ONLY a JSON object:
                 </div>
               ))
             ) : (
-              <p className="text-xs text-slate-400 py-3 text-center">No workouts logged for this date.</p>
+              <p className="text-xs text-slate-400 py-3 text-center">
+                {isRestDay ? '🛌 Day logged as a Rest & Recovery Day.' : 'No workouts logged for this date.'}
+              </p>
             )}
           </div>
         )}
@@ -2116,33 +2322,30 @@ Return ONLY a JSON object:
 
         {showWhyHowSection && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-            {/* Card 1: Step 1 */}
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 block">
                 1. Step 1: Execute Daily Protocol
               </span>
               <p className="text-xs text-slate-600 font-normal leading-relaxed">
-                Check off your <strong>Daily Compulsory Protocol</strong> (pushups, cardio intervals, or core work) to establish baseline non-negotiable physical volume and secure steady metabolic momentum.
+                Check off your <strong>Daily Compulsory Protocol</strong> or log an intentional <strong>Rest Day</strong> to balance metabolic output with central nervous system recovery.
               </p>
             </div>
 
-            {/* Card 2: Step 2 */}
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
               <span className="text-xs font-bold uppercase tracking-wider text-indigo-800 block">
                 2. Step 2: Progressive Overload & Logging
               </span>
               <p className="text-xs text-slate-600 font-normal leading-relaxed">
-                Use the <strong>Live Workout & Rep Logger</strong> to record every set and load in real-time. Aim to increase load or repetition density weekly to prevent training plateaus.
+                Use the <strong>Live Workout & Rep Logger</strong> across Strength, Cardio, or Sports. Increase weight or repetition volume steadily to avoid adaptation plateaus.
               </p>
             </div>
 
-            {/* Card 3: The 'Why' */}
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
               <span className="text-xs font-bold uppercase tracking-wider text-amber-800 block">
                 3. The 'Why': Physical Sovereignty
               </span>
               <p className="text-xs text-slate-600 font-normal leading-relaxed">
-                Consistent resistance training protects lean contractile tissue during caloric deficits, upregulates insulin sensitivity, and ensures your weight reduction is high-quality fat loss.
+                Targeting a consistent calorie burn and matching it with optimal nutrition guarantees that your weight loss from {latestMetric?.weight_kg || 100.45} kg to {latestMetric?.target_weight_kg || 82} kg preserves lean active muscle.
               </p>
             </div>
           </div>
@@ -2300,10 +2503,9 @@ Return ONLY a JSON object:
                     onChange={(e) => setNewCompulsoryCategory(e.target.value)}
                     className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none cursor-pointer"
                   >
-                    <option value="Strength">Strength</option>
-                    <option value="Cardio">Cardio</option>
-                    <option value="HIIT">HIIT</option>
-                    <option value="Flexibility">Flexibility</option>
+                    {WORKOUT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
                   </select>
                 </div>
 
@@ -2374,10 +2576,9 @@ Return ONLY a JSON object:
                   onChange={(e) => setNewLibCategory(e.target.value)}
                   className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none cursor-pointer"
                 >
-                  <option value="Strength">Strength Training</option>
-                  <option value="Cardio">Cardio / Running</option>
-                  <option value="HIIT">HIIT / Circuit</option>
-                  <option value="Flexibility">Flexibility / Yoga</option>
+                  {WORKOUT_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
                 </select>
               </div>
 
@@ -2433,10 +2634,9 @@ Return ONLY a JSON object:
                   onChange={(e) => setEditLibCategory(e.target.value)}
                   className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none cursor-pointer"
                 >
-                  <option value="Strength">Strength Training</option>
-                  <option value="Cardio">Cardio / Running</option>
-                  <option value="HIIT">HIIT / Circuit</option>
-                  <option value="Flexibility">Flexibility / Yoga</option>
+                  {WORKOUT_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
                 </select>
               </div>
 
