@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { GoogleGenAI } from '@google/genai';
-import { getLocalDateString } from '../lib/dateUtils';
+import { 
+  getLocalDateString, 
+  getLocalTimeString, 
+  getUserTimezone 
+} from '../lib/dateUtils';
 
 interface HabitItem {
   id?: string;
@@ -14,20 +18,23 @@ interface HabitItem {
   is_completed_today?: boolean;
 }
 
-const DAILY_AFFIRMATIONS = [
-  { quote: "I am relentless in the pursuit of my vision. Obstacles are merely fuel for my discipline.", category: "Unstoppable Drive" },
-  { quote: "Consistency in small daily execution compounds into life-altering transformation.", category: "Compound Growth" },
-  { quote: "My focus is protected, my mind is clear, and my standards are non-negotiable.", category: "Mental Mastery" },
-  { quote: "I do not wait for motivation. I cultivate momentum through decisive daily action.", category: "Action Orientation" },
-  { quote: "Every habit executed today is a vote for the master craftsman I am becoming.", category: "Identity Reinforcement" },
-  { quote: "I control my effort, my reactions, and my persistence. Victory is inevitable.", category: "Stoic Sovereignty" },
-  { quote: "Discipline is freedom. By conquering my schedule, I conquer my destiny.", category: "Self-Mastery" },
-  { quote: "High performance is not an accident—it is the result of focused intention and daily habit.", category: "Excellence Engine" },
-  { quote: "I show up with intensity, focus with clarity, and finish what I start.", category: "Relentless Execution" },
-  { quote: "My habits define my trajectory. Today, I build a foundation of absolute excellence.", category: "Trajectory Control" },
-  { quote: "I thrive in challenge and honor my non-negotiables without standard excuses.", category: "Zero Compromise" },
-  { quote: "One focused hour beats ten unfocused hours. Today, I enter deep execution.", category: "Deep Focus" }
-];
+interface DynamicAffirmation {
+  quote: string;
+  author: string;
+  achievement: string;
+  category: string;
+}
+
+interface HabitAuditReport {
+  generation_time_str: string;
+  generation_duration_sec: number;
+  alignment_score: number;
+  status_headline: string;
+  focus_engine_diagnostic: string;
+  sleep_recovery_status: string;
+  screen_hygiene_analysis: string;
+  actionable_directive: string;
+}
 
 const EMOJI_PALETTE = [
   '⚡', '🧘', '📚', '🏋️', '💧', '🏃', '🥗', '💻', '✍️', '🧠', 
@@ -35,6 +42,13 @@ const EMOJI_PALETTE = [
   '📖', '🚀', '🥊', '🧗', '🍎', '☕', '🥑', '🍳', '🚶', '🧘‍♂️',
   '⚙️', '📝', '📌', '⏰', '🔋', '🏆', '🥇', '🌟', '🛡️', '🎯'
 ];
+
+const DEFAULT_AFFIRMATION: DynamicAffirmation = {
+  quote: "We are what we repeatedly do. Excellence, then, is not an act, but a habit.",
+  author: "Will Durant (Summarizing Aristotle)",
+  achievement: "Pulitzer Prize-winning philosopher & historian who authored The Story of Civilization.",
+  category: "Architect of Excellence"
+};
 
 const callGeminiWithRetry = async <T,>(
   apiCall: () => Promise<T>,
@@ -65,15 +79,6 @@ const formatTo12Hour = (time24?: string): string => {
   const ampm = h >= 12 ? 'PM' : 'AM';
   h = h % 12 || 12;
   return `${String(h).padStart(2, '0')}:${mStr} ${ampm}`;
-};
-
-const getDailyAffirmationForDate = (dateStr: string) => {
-  let hash = 0;
-  for (let i = 0; i < dateStr.length; i++) {
-    hash = dateStr.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const index = Math.abs(hash) % DAILY_AFFIRMATIONS.length;
-  return DAILY_AFFIRMATIONS[index];
 };
 
 const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
@@ -123,7 +128,7 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
     };
   } else {
     return {
-      label: '🌱 Seed (Pending)',
+      label: '🌱 Seed (0%)',
       style: 'text-slate-500 font-medium',
       barColor: 'bg-slate-300',
       badgeStyle: 'bg-slate-100 text-slate-600 border-slate-200',
@@ -135,6 +140,10 @@ const getProgressMilestoneTier = (loggedMins: number, targetMins: number) => {
 export function HabitChallengeTab({ userId }: { userId: string; displayName?: string }) {
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
 
+  // Dynamic AI Mindset Affirmation
+  const [affirmation, setAffirmation] = useState<DynamicAffirmation>(DEFAULT_AFFIRMATION);
+  const [isLoadingAffirmation, setIsLoadingAffirmation] = useState<boolean>(false);
+
   // Sleep, Screen & Journal Log State
   const [sleepHours, setSleepHours] = useState<string>('');
   const [screenTimeHours, setScreenTimeHours] = useState<string>('');
@@ -142,21 +151,39 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   const [isLogSaved, setIsLogSaved] = useState<boolean>(false);
   const [isEditingLog, setIsEditingLog] = useState<boolean>(false);
 
-  // Accordion Expansion States (Closed by Default)
+  // Accordion Expansion States (ALL CLOSED BY DEFAULT)
+  const [isAiReportExpanded, setIsAiReportExpanded] = useState<boolean>(false);
   const [isFocusHubExpanded, setIsFocusHubExpanded] = useState<boolean>(false);
   const [isHabitsListExpanded, setIsHabitsListExpanded] = useState<boolean>(false);
   const [showWhyHowSection, setShowWhyHowSection] = useState<boolean>(false);
+
+  // AI Habit Feedback State & Stopwatch
+  const [aiHabitReport, setAiHabitReport] = useState<HabitAuditReport | null>(null);
+  const [isGeneratingAudit, setIsGeneratingAudit] = useState<boolean>(false);
+  const [auditSeconds, setAuditSeconds] = useState<number>(0);
+  const [reportCompletedSecs, setReportCompletedSecs] = useState<number | null>(null);
 
   // Habits State
   const [habits, setHabits] = useState<HabitItem[]>([]);
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [editingHabit, setEditingHabit] = useState<HabitItem | null>(null);
 
-  // Dedicated Centralized Logger Box State (BLANK BY DEFAULT)
+  // Centralized Logger Box State
   const [selectedHabitForLogger, setSelectedHabitForLogger] = useState<string>('');
-  const [manualMinsLoggerInput, setManualMinsLoggerInput] = useState<string>('');
+  const [manualDurationInput, setManualDurationInput] = useState<string>('');
+  const [durationUnit, setDurationUnit] = useState<'m' | 'h'>('m');
 
-  // AI Diagnostics State with Local Caching
+  // Dual-Mode Timer: Stopwatch & Countdown
+  const [timerMode, setTimerMode] = useState<'stopwatch' | 'countdown'>('stopwatch');
+  const [stopwatchSeconds, setStopwatchSeconds] = useState<number>(0);
+  const [isStopwatchRunning, setIsStopwatchRunning] = useState<boolean>(false);
+
+  const [countdownMinutesSetting, setCountdownMinutesSetting] = useState<number>(25);
+  const [countdownRemainingSeconds, setCountdownRemainingSeconds] = useState<number>(25 * 60);
+  const [isCountdownRunning, setIsCountdownRunning] = useState<boolean>(false);
+  const countdownInitialSecsRef = useRef<number>(25 * 60);
+
+  // Single-Habit Micro-Strategy State
   const [aiHabitDiagnostics, setAiHabitDiagnostics] = useState<string | null>(null);
   const [isDiagnosingHabit, setIsDiagnosingHabit] = useState<boolean>(false);
 
@@ -168,10 +195,6 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   const [timeToFocus, setTimeToFocus] = useState('');
   const [targetDurationMins, setTargetDurationMins] = useState<string>('');
 
-  // Stopwatch State
-  const [timerSeconds, setTimerSeconds] = useState<number>(0);
-  const [isTimerRunning, setIsTimerRunning] = useState<boolean>(false);
-
   const getApiKey = () => {
     return (
       (import.meta as any).env?.VITE_GEMINI_API_KEY ||
@@ -181,22 +204,128 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     );
   };
 
-  const todaysAffirmation = getDailyAffirmationForDate(selectedDate);
-
-  useEffect(() => {
-    fetchDailyLogForDate(selectedDate);
-    fetchHabitsForDate(selectedDate);
-  }, [selectedDate, userId]);
-
+  // Stopwatch interval
   useEffect(() => {
     let interval: any = null;
-    if (isTimerRunning) {
-      interval = setInterval(() => setTimerSeconds((prev) => prev + 1), 1000);
+    if (isStopwatchRunning) {
+      interval = setInterval(() => setStopwatchSeconds((prev) => prev + 1), 1000);
     } else {
       clearInterval(interval);
     }
     return () => clearInterval(interval);
-  }, [isTimerRunning]);
+  }, [isStopwatchRunning]);
+
+  // Countdown interval
+  useEffect(() => {
+    let interval: any = null;
+    if (isCountdownRunning) {
+      interval = setInterval(() => {
+        setCountdownRemainingSeconds((prev) => {
+          if (prev <= 1) {
+            clearInterval(interval);
+            setIsCountdownRunning(false);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    } else {
+      clearInterval(interval);
+    }
+    return () => clearInterval(interval);
+  }, [isCountdownRunning]);
+
+  // Report Generator Stopwatch
+  useEffect(() => {
+    let interval: any = null;
+    if (isGeneratingAudit) {
+      interval = setInterval(() => setAuditSeconds((s) => s + 1), 1000);
+    } else {
+      setAuditSeconds(0);
+      clearInterval(interval);
+    }
+    return () => clearInterval(interval);
+  }, [isGeneratingAudit]);
+
+  useEffect(() => {
+    fetchOrGenerateDailyAffirmation(selectedDate);
+    fetchDailyLogForDate(selectedDate);
+    fetchHabitsForDate(selectedDate);
+    loadCachedHabitReport(selectedDate);
+  }, [selectedDate, userId]);
+
+  // DYNAMIC AI MINDSET AFFIRMATION
+  const fetchOrGenerateDailyAffirmation = async (dateStr: string) => {
+    const cacheKey = `zeno_ai_affirmation_v2_${dateStr}`;
+    const cached = localStorage.getItem(cacheKey);
+
+    if (cached) {
+      try {
+        setAffirmation(JSON.parse(cached));
+        return;
+      } catch (e) {}
+    }
+
+    setIsLoadingAffirmation(true);
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        setAffirmation(DEFAULT_AFFIRMATION);
+        setIsLoadingAffirmation(false);
+        return;
+      }
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `Generate a high-impact daily mindset quote for ${dateStr} from a recognized world-class figure (historian, scientist, stoic philosopher, athlete, or innovator).
+
+Return ONLY a JSON object:
+{
+  "quote": "Direct quote text without unnecessary fluff",
+  "author": "Full Name of Author / Figure",
+  "achievement": "1 short crisp sentence summarizing their historical or modern achievement",
+  "category": "Theme Title (e.g. Relentless Focus, Stoic Mastery, Creative Drive)"
+}`;
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({ model: 'gemini-3.5-flash', contents: prompt })
+      );
+
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+      const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
+
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const item: DynamicAffirmation = {
+          quote: parsed.quote || DEFAULT_AFFIRMATION.quote,
+          author: parsed.author || DEFAULT_AFFIRMATION.author,
+          achievement: parsed.achievement || DEFAULT_AFFIRMATION.achievement,
+          category: parsed.category || DEFAULT_AFFIRMATION.category,
+        };
+        setAffirmation(item);
+        localStorage.setItem(cacheKey, JSON.stringify(item));
+      } else {
+        setAffirmation(DEFAULT_AFFIRMATION);
+      }
+    } catch (err) {
+      setAffirmation(DEFAULT_AFFIRMATION);
+    } finally {
+      setIsLoadingAffirmation(false);
+    }
+  };
+
+  const loadCachedHabitReport = (dateStr: string) => {
+    const cached = localStorage.getItem(`zeno_habit_report_${userId}_${dateStr}`);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        setAiHabitReport(parsed);
+        setReportCompletedSecs(parsed.generation_duration_sec || null);
+      } catch (e) {}
+    } else {
+      setAiHabitReport(null);
+    }
+  };
 
   const fetchDailyLogForDate = async (dateStr: string) => {
     setIsEditingLog(false);
@@ -269,6 +398,82 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     setHabits(sorted);
   };
 
+  // HOLISTIC AI HABIT AUDIT
+  const handleGenerateHabitReport = async () => {
+    setIsGeneratingAudit(true);
+    const startTime = Date.now();
+
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        alert('API Key Missing: Please check your environment configuration.');
+        setIsGeneratingAudit(false);
+        return;
+      }
+
+      const currentTimeLocal = formatTo12Hour(getLocalTimeString());
+      const ai = new GoogleGenAI({ apiKey });
+
+      const completedCount = habits.filter((h) => h.is_completed_today).length;
+
+      const prompt = `You are an elite behavioral psychologist and high-performance cognitive coach analyzing daily habit execution, sleep, screen time, and focus data.
+
+USER HABIT & LIFESTYLE STATUS:
+- Local Time: ${currentTimeLocal} (${getUserTimezone()})
+- Log Date: ${selectedDate}
+- 16-Hour Productivity Engine: ${totalFocusedHoursLogged} hrs logged / 16.0 hrs (${engineTier.pct}%) [Tier: ${engineTier.label}]
+- Sleep Duration: ${sleepHours ? `${sleepHours} hrs` : 'Not logged yet'}
+- Screen Time: ${screenTimeHours ? `${screenTimeHours} hrs` : 'Not logged yet'}
+- Journal Reflection: "${journalNote || 'No notes logged today'}"
+- Completed Non-Negotiables: ${completedCount} of ${habits.length} habits completed
+- Time Slot Habit Breakdown: ${timeSlotHabits.map((h) => `${h.title}: ${h.logged_duration_mins || 0}/${h.target_duration_mins || 0}m`).join('; ') || 'None'}
+
+TASK:
+Provide an expert, motivating, and actionable performance review for their mental clarity, habit momentum, and deep work focus.
+
+Return ONLY a valid JSON object matching:
+{
+  "alignment_score": integer (0 to 100 representing cognitive discipline),
+  "status_headline": "Short punchy status headline",
+  "focus_engine_diagnostic": "2 concise sentences evaluating deep work focus minutes and productivity engine execution.",
+  "sleep_recovery_status": "2 concise sentences analyzing sleep duration (${sleepHours || '0'}h) and its impact on cognitive energy.",
+  "screen_hygiene_analysis": "2 concise sentences analyzing screen time (${screenTimeHours || '0'}h) and mental distractions.",
+  "actionable_directive": "1 immediate, high-priority habit trigger or evening wind-down directive."
+}`;
+
+      const response = await callGeminiWithRetry(() =>
+        ai.models.generateContent({ model: 'gemini-3.5-flash', contents: prompt })
+      );
+
+      const elapsedSec = parseFloat(((Date.now() - startTime) / 1000).toFixed(1));
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+
+      const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const report: HabitAuditReport = {
+          generation_time_str: currentTimeLocal,
+          generation_duration_sec: elapsedSec,
+          alignment_score: Math.min(100, Math.max(0, parseInt(parsed.alignment_score, 10) || 85)),
+          status_headline: parsed.status_headline || 'Habit Discipline & Momentum Verified',
+          focus_engine_diagnostic: parsed.focus_engine_diagnostic || 'Focus execution is tracking steadily against daily targets.',
+          sleep_recovery_status: parsed.sleep_recovery_status || 'Sleep duration supports healthy cognitive recovery.',
+          screen_hygiene_analysis: parsed.screen_hygiene_analysis || 'Screen hygiene maintains good attention bandwidth.',
+          actionable_directive: parsed.actionable_directive || 'Execute your next planned non-negotiable focus block.',
+        };
+
+        setAiHabitReport(report);
+        setReportCompletedSecs(elapsedSec);
+        localStorage.setItem(`zeno_habit_report_${userId}_${selectedDate}`, JSON.stringify(report));
+      }
+    } catch (err) {
+      console.error('Habit AI report error:', err);
+    } finally {
+      setIsGeneratingAudit(false);
+    }
+  };
+
   const runAiHabitDiagnostics = async (habit: HabitItem) => {
     if (!habit.id) return;
 
@@ -286,23 +491,20 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
       const prompt = `Analyze habit "${habit.title}". Suggest a scaled-down 2-minute "Micro-Habit Strategy" to build momentum when consistency drops. Format in 2 concise sentences.`;
 
       const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-3.5-flash',
-          contents: prompt,
-        })
+        ai.models.generateContent({ model: 'gemini-3.5-flash', contents: prompt })
       );
 
       const strategyText = response.text || 'Scale down the initial trigger to just 2 minutes daily to reduce friction.';
       setAiHabitDiagnostics(strategyText);
       localStorage.setItem(`zeno_micro_strategy_${habit.id}`, strategyText);
     } catch (err) {
-      console.error('Diagnostics error:', err);
       setAiHabitDiagnostics('Focus on starting small: execute for just 2 minutes to break entry friction.');
     } finally {
       setIsDiagnosingHabit(false);
     }
   };
 
+  // MANUAL LOGGING (SUPPORTS BOTH MINS AND HOURS)
   const handleSaveLoggerManualMins = async () => {
     if (!selectedHabitForLogger) {
       alert('Please select a target non-negotiable from the dropdown first.');
@@ -312,9 +514,10 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     const habit = habits.find((h) => h.id === selectedHabitForLogger);
     if (!habit || !habit.id) return;
 
-    const addedMins = parseInt(manualMinsLoggerInput, 10);
-    if (isNaN(addedMins) || addedMins <= 0) return;
+    const val = parseFloat(manualDurationInput);
+    if (isNaN(val) || val <= 0) return;
 
+    const addedMins = durationUnit === 'h' ? Math.round(val * 60) : Math.round(val);
     const newTotal = (habit.logged_duration_mins || 0) + addedMins;
     const target = habit.target_duration_mins || 0;
     const isNowCompleted = target > 0 ? newTotal >= target : newTotal > 0;
@@ -328,12 +531,13 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     };
 
     await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
-    setManualMinsLoggerInput('');
+    setManualDurationInput('');
     setSelectedHabitForLogger('');
     fetchHabitsForDate(selectedDate);
   };
 
-  const handleSaveLoggerTimer = async () => {
+  // STOPWATCH SAVE
+  const handleSaveStopwatchTimer = async () => {
     if (!selectedHabitForLogger) {
       alert('Please select a target non-negotiable from the dropdown first.');
       return;
@@ -342,7 +546,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     const habit = habits.find((h) => h.id === selectedHabitForLogger);
     if (!habit || !habit.id) return;
 
-    const additionalMins = Math.round(timerSeconds / 60) || 1;
+    const additionalMins = Math.max(1, Math.round(stopwatchSeconds / 60));
     const newTotal = (habit.logged_duration_mins || 0) + additionalMins;
     const target = habit.target_duration_mins || 0;
     const isNowCompleted = target > 0 ? newTotal >= target : true;
@@ -356,10 +560,56 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     };
 
     await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
-    setIsTimerRunning(false);
-    setTimerSeconds(0);
+    setIsStopwatchRunning(false);
+    setStopwatchSeconds(0);
     setSelectedHabitForLogger('');
     fetchHabitsForDate(selectedDate);
+  };
+
+  // COUNTDOWN SAVE / LOG COMPLETED SESSION
+  const handleSaveCountdownTimer = async () => {
+    if (!selectedHabitForLogger) {
+      alert('Please select a target non-negotiable from the dropdown first.');
+      return;
+    }
+
+    const habit = habits.find((h) => h.id === selectedHabitForLogger);
+    if (!habit || !habit.id) return;
+
+    const elapsedSeconds = countdownInitialSecsRef.current - countdownRemainingSeconds;
+    const additionalMins = Math.max(1, Math.round(elapsedSeconds / 60));
+
+    const newTotal = (habit.logged_duration_mins || 0) + additionalMins;
+    const target = habit.target_duration_mins || 0;
+    const isNowCompleted = target > 0 ? newTotal >= target : true;
+
+    const payload = {
+      user_id: userId,
+      habit_id: habit.id,
+      log_date: selectedDate,
+      logged_duration_mins: newTotal,
+      is_completed: isNowCompleted,
+    };
+
+    await supabase.from('habit_logs').upsert(payload, { onConflict: 'user_id,habit_id,log_date' });
+    setIsCountdownRunning(false);
+    setCountdownRemainingSeconds(countdownMinutesSetting * 60);
+    countdownInitialSecsRef.current = countdownMinutesSetting * 60;
+    setSelectedHabitForLogger('');
+    fetchHabitsForDate(selectedDate);
+  };
+
+  const handleResetCountdownTimer = () => {
+    setIsCountdownRunning(false);
+    setCountdownRemainingSeconds(countdownMinutesSetting * 60);
+    countdownInitialSecsRef.current = countdownMinutesSetting * 60;
+  };
+
+  const handleSetCountdownPreset = (mins: number) => {
+    setIsCountdownRunning(false);
+    setCountdownMinutesSetting(mins);
+    setCountdownRemainingSeconds(mins * 60);
+    countdownInitialSecsRef.current = mins * 60;
   };
 
   const handleResetLoggerMins = async () => {
@@ -474,7 +724,10 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
     const h = Math.floor(secs / 3600);
     const m = Math.floor((secs % 3600) / 60);
     const s = secs % 60;
-    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    if (h > 0) {
+      return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
   const totalFocusedMinsLogged = habits.reduce((acc, h) => acc + (h.logged_duration_mins || 0), 0);
@@ -487,17 +740,34 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
   return (
     <div className="space-y-4 sm:space-y-6">
       
-      {/* 1. DAILY MINDSET AFFIRMATION BANNER (FULL DETAILS FIT, NO DATE BADGE) */}
+      {/* 1. DYNAMIC AI MINDSET AFFIRMATION BANNER */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-2">
         <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
           <span className="text-xl shrink-0">✨</span>
           <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-emerald-700 leading-snug">
-            Daily Mindset Affirmation — {todaysAffirmation.category}
+            Daily Mindset Affirmation — {isLoadingAffirmation ? 'Synthesizing Wisdom...' : affirmation.category}
           </span>
         </div>
-        <p className="text-xs sm:text-sm font-medium text-slate-800 leading-relaxed italic">
-          "{todaysAffirmation.quote}"
-        </p>
+
+        <div className="space-y-1.5 pt-0.5">
+          {isLoadingAffirmation ? (
+            <div className="animate-pulse space-y-2 py-1">
+              <div className="h-4 bg-slate-200 rounded-md w-3/4"></div>
+              <div className="h-3 bg-slate-100 rounded-md w-1/2"></div>
+            </div>
+          ) : (
+            <>
+              <p className="text-xs sm:text-sm font-semibold text-slate-900 leading-relaxed italic">
+                "{affirmation.quote}"
+              </p>
+
+              <div className="text-[11px] text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <span className="font-bold text-slate-900">— {affirmation.author}</span>
+                <span className="text-slate-500 font-medium sm:text-right">{affirmation.achievement}</span>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* 2. GLOBAL ACTIVE DATE SELECTOR */}
@@ -519,7 +789,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
         </div>
       </div>
 
-      {/* 3. 16-HOUR PRODUCTIVITY ENGINE (CLEAN RESPONSIVE GRID ALIGNMENTS) */}
+      {/* 3. 16-HOUR PRODUCTIVITY ENGINE */}
       <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
@@ -563,14 +833,138 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
             <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 flex items-center justify-center">
               🏆 Apex (100%)
             </div>
-            <div className="p-2 bg-purple-100 border border-purple-300 text-purple-950 font-bold rounded-lg col-span-2 sm:col-span-1 md:col-span-1 flex items-center justify-center">
+            <div className="p-2 bg-purple-100 border border-purple-300 text-purple-950 font-bold rounded-lg flex items-center justify-center">
               💥 Overdrive (&gt;100%)
             </div>
           </div>
         </div>
       </div>
 
-      {/* SECTION 1: HABIT FOCUS HUB & DAILY LOG (CLOSED BY DEFAULT, UNSET TARGET DROPDOWN) */}
+      {/* SECTION 1: AI SUGGESTIONS & FEEDBACK (CLOSED BY DEFAULT) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div
+          onClick={() => setIsAiReportExpanded(!isAiReportExpanded)}
+          className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none border-b border-slate-100"
+        >
+          <div className="flex items-center gap-2">
+            <svg
+              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isAiReportExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
+              fill="none"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
+            </svg>
+            <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
+              <span>🤖</span>
+              <span>AI Suggestions & Feedback</span>
+            </span>
+          </div>
+
+          {reportCompletedSecs !== null && (
+            <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+              ⚡ Generated in {reportCompletedSecs}s
+            </span>
+          )}
+        </div>
+
+        {isAiReportExpanded && (
+          <div className="p-3.5 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <span className="font-medium">🎯 Daily Focus Engine:</span>
+                <span className="font-semibold text-slate-800">{totalFocusedHoursLogged} / 16.0 hrs</span>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                  {engineTier.label}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGenerateHabitReport}
+                disabled={isGeneratingAudit}
+                className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+              >
+                {isGeneratingAudit ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Analyzing ({auditSeconds}s)...</span>
+                  </>
+                ) : (
+                  <span>⚡ {aiHabitReport ? 'Refresh AI Report' : 'Generate AI Report'}</span>
+                )}
+              </button>
+            </div>
+
+            {aiHabitReport ? (
+              <div className="p-4 bg-slate-50/80 border border-slate-200/90 rounded-2xl space-y-3.5 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-8 h-8 bg-emerald-100 text-emerald-900 font-bold rounded-xl flex items-center justify-center text-xs shadow-2xs">
+                      {aiHabitReport.alignment_score}%
+                    </span>
+                    <div>
+                      <span className="text-xs sm:text-sm font-bold text-slate-900 block">{aiHabitReport.status_headline}</span>
+                      <span className="text-[10px] font-medium text-emerald-800">
+                        🕒 Generated at {aiHabitReport.generation_time_str} • Generated in {aiHabitReport.generation_duration_sec}s
+                      </span>
+                    </div>
+                  </div>
+
+                  <span className="text-[10px] font-semibold bg-emerald-100/70 text-emerald-900 border border-emerald-200 px-2.5 py-1 rounded-lg self-start sm:self-auto uppercase tracking-wide">
+                    Behavioral Synthesis
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div className="p-3.5 bg-white border border-slate-200 border-l-4 border-l-emerald-500 rounded-xl space-y-1 shadow-2xs">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                      1. Deep Work & Focus Engine
+                    </span>
+                    <p className="text-xs text-slate-700 leading-relaxed font-normal">
+                      {aiHabitReport.focus_engine_diagnostic}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 bg-white border border-slate-200 border-l-4 border-l-indigo-500 rounded-xl space-y-1 shadow-2xs">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-800 block">
+                      2. Sleep & Cognitive Energy
+                    </span>
+                    <p className="text-xs text-slate-700 leading-relaxed font-normal">
+                      {aiHabitReport.sleep_recovery_status}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 bg-white border border-slate-200 border-l-4 border-l-teal-500 rounded-xl space-y-1 shadow-2xs">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-teal-800 block">
+                      3. Digital Hygiene & Attention
+                    </span>
+                    <p className="text-xs text-slate-700 leading-relaxed font-normal">
+                      {aiHabitReport.screen_hygiene_analysis}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 bg-white border border-slate-200 border-l-4 border-l-amber-500 rounded-xl space-y-1 shadow-2xs">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                      4. Actionable Directive
+                    </span>
+                    <p className="text-xs text-slate-700 leading-relaxed font-normal">
+                      {aiHabitReport.actionable_directive}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
+                <p className="text-xs font-semibold text-slate-800">No habit diagnostic report generated yet for today.</p>
+                <p className="text-[11px] text-slate-500">Tap "Generate AI Report" above to review focus output, digital hygiene, and behavioral directives.</p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION 2: HABIT FOCUS HUB & DAILY LOG */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsFocusHubExpanded(!isFocusHubExpanded)}
@@ -610,10 +1004,8 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                     value={selectedHabitForLogger}
                     onChange={(e) => {
                       setSelectedHabitForLogger(e.target.value);
-                      if (isTimerRunning) {
-                        setIsTimerRunning(false);
-                        setTimerSeconds(0);
-                      }
+                      setIsStopwatchRunning(false);
+                      setIsCountdownRunning(false);
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white cursor-pointer shadow-2xs"
                   >
@@ -627,66 +1019,155 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {/* LIVE FOCUS STOPWATCH BOX */}
+                  {/* STOPWATCH & COUNTDOWN TIMER */}
                   <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
                     <div className="flex items-center justify-between border-b border-slate-200/80 pb-1.5">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                        ⏱️ Live Focus Stopwatch
-                      </span>
+                      <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTimerMode('stopwatch');
+                            setIsCountdownRunning(false);
+                          }}
+                          className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer ${
+                            timerMode === 'stopwatch' ? 'bg-slate-900 text-white shadow-2xs' : 'text-slate-600'
+                          }`}
+                        >
+                          ⏱️ Stopwatch
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTimerMode('countdown');
+                            setIsStopwatchRunning(false);
+                          }}
+                          className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer ${
+                            timerMode === 'countdown' ? 'bg-slate-900 text-white shadow-2xs' : 'text-slate-600'
+                          }`}
+                        >
+                          ⏳ Countdown
+                        </button>
+                      </div>
+
                       <span className="text-[9px] font-semibold text-emerald-800 bg-emerald-100 px-1.5 py-0.5 rounded">
-                        {isTimerRunning ? 'Active' : 'Idle'}
+                        {timerMode === 'stopwatch'
+                          ? isStopwatchRunning ? 'Running' : 'Idle'
+                          : isCountdownRunning ? 'Counting Down' : 'Set'}
                       </span>
                     </div>
 
+                    {timerMode === 'countdown' && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+                        {[15, 25, 45, 60, 90].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => handleSetCountdownPreset(m)}
+                            className={`px-2 py-0.5 text-[10px] font-semibold rounded-md border cursor-pointer ${
+                              countdownMinutesSetting === m && !isCountdownRunning
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:border-emerald-400'
+                            }`}
+                          >
+                            {m}m
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                     <div className="text-center py-1">
-                      <span className="font-mono text-2xl sm:text-3xl font-bold text-slate-900 tracking-wider">
-                        {formatTimer(timerSeconds)}
+                      <span className="font-mono text-3xl sm:text-4xl font-black text-slate-900 tracking-wider">
+                        {timerMode === 'stopwatch'
+                          ? formatTimer(stopwatchSeconds)
+                          : formatTimer(countdownRemainingSeconds)}
                       </span>
                     </div>
 
                     <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/60">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!selectedHabitForLogger && !isTimerRunning) {
-                            alert('Please select a target non-negotiable from the dropdown first.');
-                            return;
-                          }
-                          setIsTimerRunning(!isTimerRunning);
-                        }}
-                        className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all cursor-pointer shadow-2xs ${
-                          isTimerRunning
-                            ? 'bg-amber-500 text-white hover:bg-amber-600'
-                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                        }`}
-                      >
-                        {isTimerRunning ? 'Pause' : '▶ Start'}
-                      </button>
+                      {timerMode === 'stopwatch' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!selectedHabitForLogger && !isStopwatchRunning) {
+                                alert('Please select a target non-negotiable from the dropdown first.');
+                                return;
+                              }
+                              setIsStopwatchRunning(!isStopwatchRunning);
+                            }}
+                            className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all cursor-pointer shadow-2xs ${
+                              isStopwatchRunning
+                                ? 'bg-amber-500 text-white hover:bg-amber-600'
+                                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            }`}
+                          >
+                            {isStopwatchRunning ? 'Pause' : '▶ Start'}
+                          </button>
 
-                      {timerSeconds > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleSaveLoggerTimer}
-                          className="px-3 py-2 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-xl cursor-pointer shadow-2xs"
-                        >
-                          💾 Save
-                        </button>
+                          {stopwatchSeconds > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleSaveStopwatchTimer}
+                              className="px-3 py-2 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-xl cursor-pointer shadow-2xs"
+                            >
+                              💾 Save
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsStopwatchRunning(false);
+                              setStopwatchSeconds(0);
+                            }}
+                            className="px-2.5 py-2 text-xs font-medium text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-all"
+                          >
+                            Reset
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!selectedHabitForLogger && !isCountdownRunning) {
+                                alert('Please select a target non-negotiable from the dropdown first.');
+                                return;
+                              }
+                              setIsCountdownRunning(!isCountdownRunning);
+                            }}
+                            className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all cursor-pointer shadow-2xs ${
+                              isCountdownRunning
+                                ? 'bg-amber-500 text-white hover:bg-amber-600'
+                                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            }`}
+                          >
+                            {isCountdownRunning ? 'Pause' : '▶ Start Pomodoro'}
+                          </button>
+
+                          {(countdownInitialSecsRef.current - countdownRemainingSeconds) > 10 && (
+                            <button
+                              type="button"
+                              onClick={handleSaveCountdownTimer}
+                              className="px-3 py-2 text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 rounded-xl cursor-pointer shadow-2xs"
+                            >
+                              💾 Log
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={handleResetCountdownTimer}
+                            className="px-2.5 py-2 text-xs font-medium text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-all"
+                          >
+                            Stop
+                          </button>
+                        </>
                       )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsTimerRunning(false);
-                          setTimerSeconds(0);
-                        }}
-                        className="px-2.5 py-2 text-xs font-medium text-rose-600 hover:text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl cursor-pointer transition-all"
-                      >
-                        Reset
-                      </button>
                     </div>
                   </div>
 
-                  {/* MANUAL DURATION LOGGING */}
+                  {/* MANUAL DURATION LOGGING (M / H TOGGLE) */}
                   <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3 flex flex-col justify-between">
                     <div className="flex items-center justify-between border-b border-slate-200/80 pb-1.5">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -704,35 +1185,57 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="text-[9px] font-bold text-slate-400">Presets:</span>
-                        {[15, 30, 60, 90, 120].map((mins) => (
+                        {[15, 30, 45, 60, 90, 120].map((val) => (
                           <button
-                            key={mins}
+                            key={val}
                             type="button"
-                            onClick={() => setManualMinsLoggerInput(String(mins))}
+                            onClick={() => {
+                              setManualDurationInput(String(val));
+                              setDurationUnit('m');
+                            }}
                             className="px-2 py-0.5 text-[10px] font-semibold bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-300 rounded-lg cursor-pointer transition-all"
                           >
-                            +{mins}m
+                            +{val}m
                           </button>
                         ))}
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        <div className="relative flex-1">
-                          <input
-                            type="number"
-                            min="1"
-                            placeholder="Minutes"
-                            value={manualMinsLoggerInput}
-                            onChange={(e) => setManualMinsLoggerInput(e.target.value)}
-                            className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
-                          />
-                          <span className="absolute right-2.5 top-1.5 text-[10px] text-slate-400">m</span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder={durationUnit === 'h' ? 'Hours (e.g. 1.5)' : 'Minutes (e.g. 45)'}
+                          value={manualDurationInput}
+                          onChange={(e) => setManualDurationInput(e.target.value)}
+                          className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                        />
+
+                        <div className="flex items-center bg-white border border-slate-300 rounded-xl p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setDurationUnit('m')}
+                            className={`px-2 py-1 text-[11px] font-bold rounded-lg cursor-pointer ${
+                              durationUnit === 'm' ? 'bg-emerald-600 text-white shadow-2xs' : 'text-slate-600'
+                            }`}
+                          >
+                            M
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDurationUnit('h')}
+                            className={`px-2 py-1 text-[11px] font-bold rounded-lg cursor-pointer ${
+                              durationUnit === 'h' ? 'bg-emerald-600 text-white shadow-2xs' : 'text-slate-600'
+                            }`}
+                          >
+                            H
+                          </button>
                         </div>
 
                         <button
                           type="button"
                           onClick={handleSaveLoggerManualMins}
-                          className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl cursor-pointer shadow-2xs transition-all shrink-0"
+                          className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl cursor-pointer shadow-2xs transition-all shrink-0"
                         >
                           + Log
                         </button>
@@ -740,7 +1243,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                     </div>
 
                     <p className="text-[9px] text-slate-400 italic">
-                      Updates habit progress bar & milestone tier immediately.
+                      Updates non-negotiable status and milestone progression instantly.
                     </p>
                   </div>
                 </div>
@@ -868,7 +1371,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
         )}
       </div>
 
-      {/* SECTION 2: DAILY NON-NEGOTIABLES (CLEAN CARDS & EXPLICIT DELETE BUTTONS) */}
+      {/* SECTION 3: DAILY NON-NEGOTIABLES */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsHabitsListExpanded(!isHabitsListExpanded)}
@@ -940,13 +1443,13 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                     return (
                       <div
                         key={habit.id}
-                        className={`p-3 rounded-xl border transition-all space-y-2.5 ${
+                        className={`p-3.5 rounded-2xl border transition-all space-y-2.5 ${
                           habit.is_completed_today ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50 border-slate-200'
                         }`}
                       >
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                           <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                            <span className="text-xl shrink-0 mt-0.5">{habit.emoji || '⚡'}</span>
+                            <span className="text-2xl shrink-0 mt-0.5">{habit.emoji || '⚡'}</span>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className={`text-xs sm:text-sm font-bold truncate ${
@@ -963,11 +1466,11 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
 
                               <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                 {habit.time_to_focus && (
-                                  <span className="text-[10px] font-medium text-slate-700 bg-slate-200/80 px-2 py-0.5 rounded">
+                                  <span className="text-[10px] font-medium text-slate-700 bg-slate-200/80 px-2 py-0.5 rounded-md">
                                     🕒 {formatTo12Hour(habit.time_to_focus)}
                                   </span>
                                 )}
-                                <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded">
+                                <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-100/90 px-2 py-0.5 rounded-md">
                                   {logged} / {target} mins
                                 </span>
                               </div>
@@ -979,7 +1482,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                               type="button"
                               onClick={() => runAiHabitDiagnostics(habit)}
                               disabled={isDiagnosingHabit}
-                              className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg cursor-pointer hover:bg-indigo-100 transition-all"
+                              className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-lg cursor-pointer transition-all"
                             >
                               Strategy
                             </button>
@@ -987,7 +1490,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                             <button
                               type="button"
                               onClick={() => openEditModal(habit)}
-                              className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 hover:bg-slate-100 rounded-lg cursor-pointer"
+                              className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2.5 py-1 hover:bg-slate-200/60 rounded-lg cursor-pointer transition-all"
                             >
                               Edit
                             </button>
@@ -995,7 +1498,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                             <button
                               type="button"
                               onClick={() => habit.id && handleDeleteHabit(habit.id)}
-                              className="text-xs font-medium text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-2 py-1 rounded-lg cursor-pointer transition-all"
+                              className="text-xs font-medium text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2.5 py-1 rounded-lg cursor-pointer transition-all"
                             >
                               Delete
                             </button>
@@ -1042,12 +1545,12 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                   {markCompletedHabits.map((habit) => (
                     <div
                       key={habit.id}
-                      className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-2.5 ${
+                      className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-2.5 ${
                         habit.is_completed_today ? 'bg-emerald-50/40 border-emerald-200' : 'bg-slate-50 border-slate-200'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <span className="text-lg shrink-0">{habit.emoji || '⚡'}</span>
+                        <span className="text-xl shrink-0">{habit.emoji || '⚡'}</span>
                         <span className={`text-xs sm:text-sm font-bold truncate ${
                           habit.is_completed_today ? 'line-through text-slate-400' : 'text-slate-900'
                         }`}>
@@ -1059,7 +1562,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                         <button
                           type="button"
                           onClick={() => toggleHabitCompletion(habit)}
-                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer ${
+                          className={`px-3 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer ${
                             habit.is_completed_today
                               ? 'bg-emerald-600 border-emerald-600 text-white'
                               : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-500'
@@ -1071,14 +1574,14 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                         <button
                           type="button"
                           onClick={() => openEditModal(habit)}
-                          className="text-xs font-medium text-slate-600 hover:text-slate-900 px-1.5 py-1 cursor-pointer"
+                          className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 cursor-pointer"
                         >
                           Edit
                         </button>
                         <button
                           type="button"
                           onClick={() => habit.id && handleDeleteHabit(habit.id)}
-                          className="text-xs font-medium text-rose-500 hover:text-rose-700 hover:bg-rose-50 px-1.5 py-1 rounded-lg cursor-pointer transition-all"
+                          className="text-xs font-medium text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2 py-1 rounded-lg cursor-pointer transition-all"
                         >
                           Delete
                         </button>
@@ -1094,7 +1597,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
         )}
       </div>
 
-      {/* SECTION 3: UNDERSTAND THE PROTOCOL */}
+      {/* SECTION 4: UNDERSTAND THE PROTOCOL */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
         <div
           onClick={() => setShowWhyHowSection(!showWhyHowSection)}
@@ -1118,7 +1621,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                 1. Step 1: Execute Time Blocks
               </span>
               <p className="text-xs text-slate-600 font-normal leading-relaxed">
-                Log focus durations in the <strong>Habit Focus Hub</strong>. Track deep execution against the 16-hour productivity engine to cultivate momentum.
+                Log focus durations in the <strong>Habit Focus Hub</strong> using the Stopwatch or Countdown Pomodoro timer. Track deep execution against the 16-hour productivity engine.
               </p>
             </div>
 
@@ -1127,7 +1630,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                 2. Step 2: Micro-Habit Strategies
               </span>
               <p className="text-xs text-slate-600 font-normal leading-relaxed">
-                If motivation dips, tap <strong>Strategy</strong> to scale down your initial entry barrier to a 2-minute actionable trigger.
+                If motivation dips, tap <strong>Strategy</strong> on any habit to generate a scaled-down 2-minute actionable trigger.
               </p>
             </div>
 
@@ -1136,7 +1639,7 @@ export function HabitChallengeTab({ userId }: { userId: string; displayName?: st
                 3. The 'Why': Compound Identity
               </span>
               <p className="text-xs text-slate-600 font-normal leading-relaxed">
-                Consistent habits reinforce your standards. Pairing daily reflection with sleep and screen tracking guarantees clear cognitive performance.
+                Consistent habits reinforce your identity standards. Pairing daily reflection with sleep and screen tracking guarantees clear cognitive performance.
               </p>
             </div>
           </div>
