@@ -52,7 +52,7 @@ export const AuthScreen: React.FC = () => {
     }
   };
 
-  return (
+   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans flex flex-col justify-center items-center p-4 antialiased">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 shadow-xs space-y-6">
         

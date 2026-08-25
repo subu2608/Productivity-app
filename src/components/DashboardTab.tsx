@@ -8,7 +8,7 @@ import {
   getUserTimezone 
 } from '../lib/dateUtils';
 
-export type ChallengeType = 'weight' | 'habit' | 'unified';
+export type ChallengeType = 'weight' | 'habit' | 'unified' | 'custom';
 
 interface Challenge {
   id?: string;
@@ -41,8 +41,13 @@ interface CrossPillarMetrics {
   caloriesBurned: number;
   burnTarget: number;
   isRestDay: boolean;
+  habitsCompleted: number;
+  totalHabits: number;
+  totalFocusMins: number;
   sleepHoursLogged: number;
   screenTimeLogged: number;
+  yesterdaySleepHours: number;
+  yesterdayScreenHours: number;
   isSleepFromYesterdayFallback: boolean;
   lastDataLoggedTimestamp: number;
 }
@@ -53,6 +58,12 @@ interface StreakState {
   graceShields: number;
   graceShieldActive: boolean;
   lastActiveDate: string;
+}
+
+interface DailyTokenUsage {
+  usedTokens: number;
+  dailyBudget: number;
+  lastCallTokens: number;
 }
 
 interface WeeklyDigest {
@@ -70,15 +81,17 @@ interface WeeklyDigest {
 interface AiSynthesisResult {
   conditionStatus: 'Peak Condition' | 'Moderate Momentum' | 'Needs Realignment';
   readinessScore: number;
-  progressAppreciation: string;
-  crossPillarSynergy: string;
-  courseOfAction: string;
+  strengthsAndProgress: string;
+  digitalHygieneInsight: string;
+  remainingDayStrategy: string;
   actionProtocol: string[];
   circadianGuidance: string;
   generated_at_time_str: string;
   generated_at_timestamp: number;
   generation_sec?: number;
 }
+
+const DAILY_TOKEN_BUDGET = 50000;
 
 const callGeminiWithRetry = async <T,>(
   apiCall: () => Promise<T>,
@@ -120,13 +133,26 @@ const formatLocalDate = (isoString?: string): string => {
   return `${day}/${month}/${year}`;
 };
 
+const getCurrentPhaseOfDay = () => {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) {
+    return { name: 'Morning Launch Phase', icon: '🌅', color: 'text-amber-800 bg-amber-50 border-amber-200' };
+  } else if (hour >= 12 && hour < 17) {
+    return { name: 'Midday Flow Phase', icon: '☀️', color: 'text-emerald-800 bg-emerald-50 border-emerald-200' };
+  } else if (hour >= 17 && hour < 21) {
+    return { name: 'Evening Forge Phase', icon: '🔥', color: 'text-indigo-800 bg-indigo-50 border-indigo-200' };
+  } else {
+    return { name: 'Night Recovery Phase', icon: '🌙', color: 'text-purple-800 bg-purple-50 border-purple-200' };
+  }
+};
+
 export function DashboardTab({ userId }: { userId: string }) {
   const [selectedDate] = useState<string>(() => getLocalDateString());
 
   // User Profile Coaching Persona
   const [aiPersona, setAiPersona] = useState<string>('Stoic / No-Excuses');
 
-  // Cross-Pillar Momentum Score & Metrics
+  // Cross-Pillar Metrics State
   const [pillarMetrics, setPillarMetrics] = useState<CrossPillarMetrics>({
     dietScore: 0,
     workoutScore: 0,
@@ -141,14 +167,16 @@ export function DashboardTab({ userId }: { userId: string }) {
     caloriesBurned: 0,
     burnTarget: 737,
     isRestDay: false,
+    habitsCompleted: 0,
+    totalHabits: 0,
+    totalFocusMins: 0,
     sleepHoursLogged: 0,
     screenTimeLogged: 0,
+    yesterdaySleepHours: 0,
+    yesterdayScreenHours: 0,
     isSleepFromYesterdayFallback: false,
     lastDataLoggedTimestamp: Date.now(),
   });
-
-  // Floor Day Mode State
-  const [isFloorMode, setIsFloorMode] = useState<boolean>(false);
 
   // Streak & Grace Shield Engine
   const [streakState, setStreakState] = useState<StreakState>({
@@ -159,37 +187,43 @@ export function DashboardTab({ userId }: { userId: string }) {
     lastActiveDate: getLocalDateString(),
   });
 
+  // Token Tracking
+  const [tokenUsage, setTokenUsage] = useState<DailyTokenUsage>({
+    usedTokens: 0,
+    dailyBudget: DAILY_TOKEN_BUDGET,
+    lastCallTokens: 0,
+  });
+  const [showSubscriptionModal, setShowSubscriptionModal] = useState<boolean>(false);
+
   // Sprint / Challenge State
   const [activeChallenge, setActiveChallenge] = useState<Challenge | null>(null);
   const [completedChallenges, setCompletedChallenges] = useState<Challenge[]>([]);
   const [archivedChallenges, setArchivedChallenges] = useState<Challenge[]>([]);
   
-  // Responsive Sprint Configurator State
+  // Custom Sprint Form State
   const [newChallengeType, setNewChallengeType] = useState<ChallengeType>('weight');
   const [newChallengeTitle, setNewChallengeTitle] = useState<string>('');
   const [startDateStr, setStartDateStr] = useState<string>(() => getLocalDateString());
   const [targetDateStr, setTargetDateStr] = useState<string>(() => addDaysToLocalDate(getLocalDateString(), 30));
   const [sprintDurationDays, setSprintDurationDays] = useState<number>(30);
-  
-  // Optional Weight Targets
   const [startWeightInput, setStartWeightInput] = useState<string>('');
   const [targetWeightInput, setTargetWeightInput] = useState<string>('');
   const [targetDailyFocusHours, setTargetDailyFocusHours] = useState<string>('8.0');
   const [commitmentNotes, setCommitmentNotes] = useState<string>('');
 
-  // Live Telemetry & Countdown
+  // Live Countdown State
   const [timerPhase, setTimerPhase] = useState<'upcoming' | 'active' | 'completed'>('active');
   const [timeLeft, setTimeLeft] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0 });
   const [currentWeightKg, setCurrentWeightKg] = useState<number>(100.45);
   const [sprintTotalFocusHours, setSprintTotalFocusHours] = useState<number>(0);
 
-  // AI Daily Synthesis State
+  // AI Daily Debrief State
   const [isGeneratingSynthesis, setIsGeneratingSynthesis] = useState<boolean>(false);
   const [aiSynthesis, setAiSynthesis] = useState<AiSynthesisResult | null>(null);
   const [synthesisSeconds, setSynthesisSeconds] = useState<number>(0);
   const [synthesisElapsedSecs, setSynthesisElapsedSecs] = useState<number | null>(null);
 
-  // Weekly Progress Summary Modal
+  // Weekly Summary Modal
   const [showWeeklyModal, setShowWeeklyModal] = useState<boolean>(false);
   const [weeklyDigest, setWeeklyDigest] = useState<WeeklyDigest | null>(null);
 
@@ -219,11 +253,12 @@ export function DashboardTab({ userId }: { userId: string }) {
     return () => clearInterval(interval);
   }, [isGeneratingSynthesis]);
 
-  // Window Focus Listener for Live Cross-Tab Sync
+  // Window Focus Real-time Sync
   useEffect(() => {
     const handleSync = () => {
       calculateCrossPillarMetrics(selectedDate);
       fetchChallenges();
+      loadDailyTokenUsage();
     };
     window.addEventListener('focus', handleSync);
     return () => window.removeEventListener('focus', handleSync);
@@ -234,11 +269,11 @@ export function DashboardTab({ userId }: { userId: string }) {
     fetchChallenges();
     fetchLatestBodyWeight();
     loadStreakData();
-    loadFloorModeStatus();
+    loadDailyTokenUsage();
     initCrossPillarEngine();
   }, [userId, selectedDate]);
 
-  // Countdown Ticker with Auto-Completion Transition
+  // Real-Time Countdown Ticker
   useEffect(() => {
     if (!activeChallenge || !activeChallenge.start_date || !activeChallenge.target_date) return;
 
@@ -282,6 +317,29 @@ export function DashboardTab({ userId }: { userId: string }) {
     };
   };
 
+  const loadDailyTokenUsage = () => {
+    const today = getLocalDateString();
+    const stored = localStorage.getItem(`zeno_tokens_${userId}_${today}`);
+    if (stored) {
+      try {
+        setTokenUsage(JSON.parse(stored));
+      } catch (e) {}
+    }
+  };
+
+  const updateTokenStorage = (tokensAdded: number) => {
+    const today = getLocalDateString();
+    setTokenUsage((prev) => {
+      const updated: DailyTokenUsage = {
+        usedTokens: prev.usedTokens + tokensAdded,
+        dailyBudget: DAILY_TOKEN_BUDGET,
+        lastCallTokens: tokensAdded,
+      };
+      localStorage.setItem(`zeno_tokens_${userId}_${today}`, JSON.stringify(updated));
+      return updated;
+    });
+  };
+
   const fetchUserPersona = async () => {
     const { data } = await supabase
       .from('profiles')
@@ -294,22 +352,10 @@ export function DashboardTab({ userId }: { userId: string }) {
     }
   };
 
-  const loadFloorModeStatus = () => {
-    const isFloor = localStorage.getItem(`zeno_floor_mode_${userId}_${selectedDate}`) === 'true';
-    setIsFloorMode(isFloor);
-  };
-
-  const toggleFloorMode = () => {
-    const next = !isFloorMode;
-    setIsFloorMode(next);
-    localStorage.setItem(`zeno_floor_mode_${userId}_${selectedDate}`, String(next));
-    calculateCrossPillarMetrics(selectedDate);
-  };
-
   const fetchLatestBodyWeight = async () => {
     const { data } = await supabase
       .from('body_metrics')
-      .select('weight_kg, target_weight_kg')
+      .select('weight_kg')
       .eq('user_id', userId)
       .order('log_date', { ascending: false })
       .limit(1)
@@ -352,7 +398,7 @@ export function DashboardTab({ userId }: { userId: string }) {
     }
   };
 
-  // Cross-Pillar Metrics Aggregation
+  // Cross-Pillar Metrics Aggregator with Yesterday Baseline Comparison
   const calculateCrossPillarMetrics = async (dateStr: string): Promise<CrossPillarMetrics> => {
     const yesterdayStr = addDaysToLocalDate(dateStr, -1);
 
@@ -395,14 +441,14 @@ export function DashboardTab({ userId }: { userId: string }) {
       dietScore = Math.round((calRatio * 0.5 + proteinRatio * 0.5) * 100);
     }
 
-    // Physical Output
+    // Physical Training (Rest Day gives full 100% adherence)
     const isRestDayActive = !!restDayLogsDb || localStorage.getItem(`zeno_rest_day_${userId}_${dateStr}`) === 'true';
     const targetBurn = bodyMetricsDb?.target_calorie_burn || 737;
     const actualBurn = (workoutsDb || []).filter((w) => w.is_completed).reduce((acc, w) => acc + (w.calories_burned || 0), 0);
     const workoutsCount = (workoutsDb || []).filter((w) => w.is_completed).length;
 
     let workoutScore = 0;
-    if (isRestDayActive || isFloorMode) {
+    if (isRestDayActive) {
       workoutScore = 100;
     } else if (actualBurn > 0) {
       workoutScore = Math.min(100, Math.round((actualBurn / targetBurn) * 100));
@@ -420,13 +466,15 @@ export function DashboardTab({ userId }: { userId: string }) {
       habitScore = Math.round((checklistRatio * 0.6 + focusRatio * 0.4) * 100);
     }
 
-    // Sleep & Recovery
+    // Sleep & Digital Hygiene Tracking
     let sleepHours = todayDailyLogsDb?.sleep_hours || 0;
     let screenHours = todayDailyLogsDb?.screen_time_hours || 0;
+    const yesterdaySleep = yesterdayDailyLogsDb?.sleep_hours || 0;
+    const yesterdayScreen = yesterdayDailyLogsDb?.screen_time_hours || 0;
     let isSleepFallback = false;
 
-    if (sleepHours <= 0 && yesterdayDailyLogsDb?.sleep_hours && yesterdayDailyLogsDb.sleep_hours > 0) {
-      sleepHours = yesterdayDailyLogsDb.sleep_hours;
+    if (sleepHours <= 0 && yesterdaySleep > 0) {
+      sleepHours = yesterdaySleep;
       isSleepFallback = true;
     }
 
@@ -452,23 +500,28 @@ export function DashboardTab({ userId }: { userId: string }) {
       caloriesBurned: actualBurn,
       burnTarget: targetBurn,
       isRestDay: isRestDayActive,
+      habitsCompleted: completedHabits,
+      totalHabits,
+      totalFocusMins,
       sleepHoursLogged: sleepHours,
       screenTimeLogged: screenHours,
+      yesterdaySleepHours: yesterdaySleep,
+      yesterdayScreenHours: yesterdayScreen,
       isSleepFromYesterdayFallback: isSleepFallback,
       lastDataLoggedTimestamp: Date.now(),
     };
 
     setPillarMetrics(calculated);
-    updateStreakEngine(compositeMomentum);
+    updateStreakEngine(compositeMomentum, isRestDayActive);
     return calculated;
   };
 
-  const updateStreakEngine = (momentum: number) => {
+  const updateStreakEngine = (momentum: number, isRestDayActive: boolean) => {
     const today = getLocalDateString();
     let state = { ...streakState };
 
     if (state.lastActiveDate !== today) {
-      if (momentum >= 40 || isFloorMode) {
+      if (momentum >= 40 || isRestDayActive) {
         state.currentStreak += 1;
         state.bestStreak = Math.max(state.bestStreak, state.currentStreak);
         state.graceShieldActive = false;
@@ -528,53 +581,67 @@ export function DashboardTab({ userId }: { userId: string }) {
     });
   };
 
-  // Concise Persona-Driven AI Synthesis
+  // Upgraded Time-Aware & Digital Hygiene AI Debrief Engine
   const runDailySynthesis = async (metricsToUse?: CrossPillarMetrics) => {
     setIsGeneratingSynthesis(true);
     const startTime = Date.now();
     const metrics = metricsToUse || pillarMetrics;
     const currentTimeStr = formatTo12Hour(getLocalTimeString());
 
+    const calDelta = metrics.caloriesTarget - metrics.caloriesConsumed;
+    const proteinDelta = parseFloat((metrics.proteinTarget - metrics.proteinConsumed).toFixed(1));
+    const focusHoursLogged = (metrics.totalFocusMins / 60).toFixed(1);
+
     try {
       const apiKey = getApiKey();
       if (!apiKey) {
+        setShowSubscriptionModal(true);
         setIsGeneratingSynthesis(false);
         return;
       }
 
       const ai = new GoogleGenAI({ apiKey });
       const prompt = `You are Zeno's Executive Performance Coach with persona "${aiPersona}".
-Analyze today's performance for ${selectedDate} in timezone "${getUserTimezone()}".
+Analyze the trainee's execution for date ${selectedDate} at system time ${currentTimeStr} (${getUserTimezone()}).
 
-METRICS REALITY:
-- Nutrition: ${metrics.caloriesConsumed} / ${metrics.caloriesTarget} kcal (${metrics.proteinConsumed}g / ${metrics.proteinTarget}g Protein)
-- Workout Output: ${metrics.isRestDay ? 'Active Rest Day' : `${metrics.workoutsCompleted} workouts, ${metrics.caloriesBurned} / ${metrics.burnTarget} kcal burned`}
-- Habit Discipline: ${metrics.habitScore}%
-- Sleep: ${metrics.sleepHoursLogged} hrs ${metrics.isSleepFromYesterdayFallback ? '(Night Before Baseline)' : ''} | Screen Time: ${metrics.screenTimeLogged} hrs
-- Floor Day Active: ${isFloorMode ? 'YES' : 'NO'}
+LIVE METRICS & DAY REALITY:
+- Local System Time: ${currentTimeStr}
+- Nutrition: ${metrics.caloriesConsumed} / ${metrics.caloriesTarget} kcal (${calDelta > 0 ? `${calDelta} kcal deficit remaining` : 'Target Met'}) | Protein: ${metrics.proteinConsumed}g / ${metrics.proteinTarget}g (${proteinDelta > 0 ? `${proteinDelta}g remaining` : 'Protein Met'})
+- Physical Training: ${metrics.isRestDay ? 'Intentional Muscle Recovery Day' : `${metrics.workoutsCompleted} workouts done, ${metrics.caloriesBurned}/${metrics.burnTarget} kcal burned`}
+- Habit Discipline & Focus: ${metrics.habitScore}% (${metrics.habitsCompleted}/${metrics.totalHabits} non-negotiables completed, ${focusHoursLogged}h focus logged)
+- Sleep & Screen Time Comparison:
+  * Today: ${metrics.sleepHoursLogged}h sleep | ${metrics.screenTimeLogged}h screen time
+  * Yesterday: ${metrics.yesterdaySleepHours}h sleep | ${metrics.yesterdayScreenHours}h screen time
+- Active Sprint: "${activeChallenge?.title || 'Daily Protocol'}"
 
-COACHING STYLE & RULES:
-- Persona Voice: ${aiPersona}.
-- Structure: Keep each field to 1 tight, high-impact sentence. No fluff.
-- Commands: Exactly 3 brief action steps (<10 words each).
+COACHING STYLE & INSTRUCTIONS:
+- Tone: Calm, empowering, Stoic/Data-driven. No aggressive drill sergeant shaming.
+- "strengthsAndProgress": 1 concise sentence highlighting active progress logged today.
+- "digitalHygieneInsight": 1 concise sentence comparing today's screen time (${metrics.screenTimeLogged}h) and focus vs yesterday (${metrics.yesterdayScreenHours}h), instructing how to improve productivity.
+- "remainingDayStrategy": 2 practical sentences detailing what to execute in the remaining hours of the day to close remaining macro/focus gaps.
+- "actionProtocol": Exactly 3 brief tactical steps (<8 words each).
+- "circadianGuidance": 1 concise sentence for current circadian energy.
 
 Return ONLY JSON:
 {
   "conditionStatus": "Peak Condition" | "Moderate Momentum" | "Needs Realignment",
   "readinessScore": integer (0 to 100),
-  "progressAppreciation": "1 punchy sentence validating what they logged today.",
-  "crossPillarSynergy": "1 concise sentence connecting diet/sleep to physical and focus capacity.",
-  "courseOfAction": "1 concise sentence stating how to close remaining targets.",
-  "actionProtocol": ["Action 1", "Action 2", "Action 3"],
-  "circadianGuidance": "1 sentence directive for current circadian timing."
+  "strengthsAndProgress": "string",
+  "digitalHygieneInsight": "string",
+  "remainingDayStrategy": "string",
+  "actionProtocol": ["Step 1", "Step 2", "Step 3"],
+  "circadianGuidance": "string"
 }`;
 
-      const response = await callGeminiWithRetry(() =>
+      const response: any = await callGeminiWithRetry(() =>
         ai.models.generateContent({
           model: 'gemini-3.5-flash',
           contents: prompt,
         })
       );
+
+      const totalTokens = response?.usageMetadata?.totalTokenCount || 340;
+      updateTokenStorage(totalTokens);
 
       const elapsedSec = parseFloat(((Date.now() - startTime) / 1000).toFixed(1));
       let cleanText = response.text || '';
@@ -586,11 +653,11 @@ Return ONLY JSON:
         const finalObj: AiSynthesisResult = {
           conditionStatus: result.conditionStatus || 'Moderate Momentum',
           readinessScore: result.readinessScore || metrics.momentumScore,
-          progressAppreciation: result.progressAppreciation || `Strong start with ${metrics.caloriesConsumed} kcal and ${metrics.proteinConsumed}g protein logged.`,
-          crossPillarSynergy: result.crossPillarSynergy || 'Adequate fuel and sleep directly support scheduled physical sets and focus windows.',
-          courseOfAction: result.courseOfAction || `Target your remaining protein (${metrics.proteinTarget - metrics.proteinConsumed}g) in your next meal.`,
-          actionProtocol: result.actionProtocol || ['Hit remaining protein goal', 'Execute planned physical movement', 'Power down screens 60m before bed'],
-          circadianGuidance: result.circadianGuidance || 'Prioritize hydration and clean protein to maintain steady afternoon energy.',
+          strengthsAndProgress: result.strengthsAndProgress || `Solid execution with ${metrics.caloriesConsumed} kcal and ${metrics.proteinConsumed}g protein logged.`,
+          digitalHygieneInsight: result.digitalHygieneInsight || `Screen time is tracking at ${metrics.screenTimeLogged}h today compared to ${metrics.yesterdayScreenHours}h yesterday—keep focus blocks uninterrupted.`,
+          remainingDayStrategy: result.remainingDayStrategy || `In the remaining hours today, front-load your next meal with ${proteinDelta > 0 ? `${proteinDelta}g protein` : 'clean fuel'} and finish your evening workout.`,
+          actionProtocol: result.actionProtocol || ['Hit remaining protein goal', 'Complete scheduled movement set', 'Power down screens 60m before bed'],
+          circadianGuidance: result.circadianGuidance || 'Prioritize hydration and clean protein to sustain late afternoon cognitive stamina.',
           generated_at_time_str: currentTimeStr,
           generated_at_timestamp: Date.now(),
           generation_sec: elapsedSec,
@@ -644,7 +711,6 @@ Return ONLY JSON:
     setSprintTotalFocusHours(parseFloat((totalMins / 60).toFixed(1)));
   };
 
-  // Bidirectional Days / Date Handlers
   const handleDurationDaysChange = (days: number) => {
     setSprintDurationDays(days);
     if (days > 0 && startDateStr) {
@@ -675,13 +741,17 @@ Return ONLY JSON:
 
     let title = newChallengeTitle.trim();
     if (!title) {
-      title = newChallengeType === 'weight'
-        ? (startWeightInput && targetWeightInput)
-          ? `Weight Recomposition: ${startWeightInput}kg → ${targetWeightInput}kg`
-          : `Weight Recomposition Sprint (${sprintDurationDays} Days)`
-        : newChallengeType === 'habit'
-        ? `Deep Focus Sprint (${sprintDurationDays} Days)`
-        : `Unified Sovereignty Protocol (${sprintDurationDays} Days)`;
+      if (newChallengeType === 'weight') {
+        title = (startWeightInput && targetWeightInput)
+          ? `Weight Recomp: ${startWeightInput}kg → ${targetWeightInput}kg`
+          : `Weight Recomposition Sprint (${sprintDurationDays} Days)`;
+      } else if (newChallengeType === 'habit') {
+        title = `Deep Focus Sprint (${sprintDurationDays} Days)`;
+      } else if (newChallengeType === 'unified') {
+        title = `Unified Sovereignty Protocol (${sprintDurationDays} Days)`;
+      } else {
+        title = `Goal Sprint (${sprintDurationDays} Days)`;
+      }
     }
 
     const newChallengePayload: Partial<Challenge> = {
@@ -691,9 +761,9 @@ Return ONLY JSON:
       start_date: new Date(startDateStr).toISOString(),
       target_date: new Date(targetDateStr).toISOString(),
       duration_days: sprintDurationDays,
-      start_weight_kg: startWeightInput ? parseFloat(startWeightInput) : undefined,
-      target_weight_kg: targetWeightInput ? parseFloat(targetWeightInput) : undefined,
-      target_daily_focus_hours: parseFloat(targetDailyFocusHours) || 8,
+      start_weight_kg: (newChallengeType === 'weight' || newChallengeType === 'unified') && startWeightInput ? parseFloat(startWeightInput) : undefined,
+      target_weight_kg: (newChallengeType === 'weight' || newChallengeType === 'unified') && targetWeightInput ? parseFloat(targetWeightInput) : undefined,
+      target_daily_focus_hours: (newChallengeType === 'habit' || newChallengeType === 'unified') ? parseFloat(targetDailyFocusHours) || 8 : undefined,
       commitment_notes: commitmentNotes.trim() || undefined,
       is_active: true,
       status: 'active',
@@ -722,7 +792,7 @@ Return ONLY JSON:
     fetchChallenges();
   };
 
-  // Weight Sprint Calculations
+  // Weight Progress Calculations
   const startW = activeChallenge?.start_weight_kg;
   const targetW = activeChallenge?.target_weight_kg;
   const hasWeightTargets = typeof startW === 'number' && typeof targetW === 'number';
@@ -731,7 +801,7 @@ Return ONLY JSON:
   const weightProgressPct = hasWeightTargets ? Math.min(100, Math.round((actualWeightLost / totalWeightToLose) * 100)) : 0;
   const kgRemaining = hasWeightTargets ? Math.max(0, parseFloat((currentWeightKg - targetW).toFixed(2))) : 0;
 
-  // Time Elapsed Calculation
+  // Time Elapsed
   let timeElapsedPct = 0;
   if (activeChallenge?.start_date && activeChallenge?.target_date) {
     const sMs = new Date(activeChallenge.start_date).getTime();
@@ -741,7 +811,7 @@ Return ONLY JSON:
   }
 
   const getPaceBadge = () => {
-    if (activeChallenge?.challenge_type === 'weight' && hasWeightTargets) {
+    if ((activeChallenge?.challenge_type === 'weight' || activeChallenge?.challenge_type === 'unified') && hasWeightTargets) {
       if (weightProgressPct >= timeElapsedPct + 5) return { label: '🚀 Ahead of Target Pace', style: 'bg-emerald-100 text-emerald-900 border-emerald-300' };
       if (weightProgressPct >= timeElapsedPct - 5) return { label: '⚡ On Track with Goal', style: 'bg-indigo-100 text-indigo-900 border-indigo-300' };
       return { label: '⚠️ Behind Target Pace', style: 'bg-amber-100 text-amber-900 border-amber-300' };
@@ -750,16 +820,63 @@ Return ONLY JSON:
   };
 
   const sprintPace = getPaceBadge();
+  const currentPhase = getCurrentPhaseOfDay();
 
-  // Freshness calculation
   const hasNewLogsSinceReport = aiSynthesis?.generated_at_timestamp 
     ? pillarMetrics.lastDataLoggedTimestamp > aiSynthesis.generated_at_timestamp 
     : false;
 
+  const getNextTacticalMove = () => {
+    const hour = new Date().getHours();
+    const pRemaining = pillarMetrics.proteinTarget - pillarMetrics.proteinConsumed;
+
+    if (hour < 12) {
+      return {
+        title: 'Morning Launch Protocol',
+        action: 'Hydrate with 500ml water and anchor your morning with 30g+ protein.',
+        icon: '🌅'
+      };
+    } else if (hour < 17) {
+      if (pRemaining > 50) {
+        return {
+          title: 'Midday Protein Anchor',
+          action: `You have ${pRemaining.toFixed(0)}g protein remaining. Add eggs, paneer, or whey to your afternoon intake.`,
+          icon: '🥗'
+        };
+      }
+      return {
+        title: 'Deep Focus Block',
+        action: 'Execute your scheduled 45-minute focus session before the evening transition.',
+        icon: '⚡'
+      };
+    } else if (hour < 21) {
+      if (!pillarMetrics.isRestDay && pillarMetrics.workoutsCompleted === 0) {
+        return {
+          title: 'Evening Physical Forge',
+          action: 'Complete your planned physical workout set or log active recovery.',
+          icon: '🏋️'
+        };
+      }
+      return {
+        title: 'Dinner & Recovery Fuel',
+        action: 'Hit your final macro target and begin winding down digital screens.',
+        icon: '🥗'
+      };
+    } else {
+      return {
+        title: 'Night Recovery Wind-Down',
+        action: 'Power down screens, record your daily reflection note, and aim for 7.5h sleep.',
+        icon: '🛌'
+      };
+    }
+  };
+
+  const nextMove = getNextTacticalMove();
+
   return (
     <div className="space-y-4 sm:space-y-6">
       
-      {/* 1. TOP MOMENTUM & STREAK BANNER */}
+      {/* 1. TIME-AWARE LIVING COMMAND HEADER */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -767,29 +884,33 @@ Return ONLY JSON:
               {pillarMetrics.momentumScore}%
             </div>
             <div className="min-w-0">
-              <span className="text-xs sm:text-sm font-bold text-slate-900 block truncate">
-                Daily Momentum: {pillarMetrics.momentumScore >= 80 ? 'Peak Discipline 🔥' : pillarMetrics.momentumScore >= 40 ? 'Steady Flow ⚡' : 'Building Up 🌱'}
-              </span>
-              <span className="text-[10px] sm:text-[11px] text-slate-500 font-medium block truncate">
-                Diet ({pillarMetrics.dietScore}%) • Training ({pillarMetrics.workoutScore}%) • Habits ({pillarMetrics.habitScore}%)
+              <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                <span className="text-xs sm:text-sm font-bold text-slate-900">
+                  Daily Momentum
+                </span>
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${currentPhase.color}`}>
+                  {currentPhase.icon} {currentPhase.name}
+                </span>
+              </div>
+              <span className="text-[10px] sm:text-[11px] text-slate-500 font-medium block">
+                Fuel ({pillarMetrics.dietScore}%) • Physical ({pillarMetrics.workoutScore}%) • Focus ({pillarMetrics.habitScore}%)
               </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleFloorMode}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all self-start sm:self-auto cursor-pointer ${
-              isFloorMode
-                ? 'bg-amber-100 text-amber-950 border-amber-300 shadow-2xs'
-                : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-300'
-            }`}
-          >
-            {isFloorMode ? '🛡️ Floor Day Active' : '⚡ Full Target Mode'}
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            {pillarMetrics.isRestDay && (
+              <span className="px-3 py-1 bg-amber-50 border border-amber-300 text-amber-950 font-bold text-xs rounded-xl shadow-2xs">
+                🛌 Scheduled Rest Day
+              </span>
+            )}
+            <span className="text-[10px] font-medium bg-slate-100 text-slate-700 px-2.5 py-1 rounded-xl border border-slate-200">
+              ⚡ Tokens: {tokenUsage.usedTokens} / {tokenUsage.dailyBudget.toLocaleString()}
+            </span>
+          </div>
         </div>
 
-        {/* RESPONSIVE STREAK & REPORT PILLS */}
+        {/* STREAK & SUMMARY ACTION PILLS */}
         <div className="grid grid-cols-3 gap-2 text-center text-xs pt-1 border-t border-slate-100">
           <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-center gap-1 font-semibold text-slate-800 shadow-2xs">
             <span>🔥</span>
@@ -816,11 +937,46 @@ Return ONLY JSON:
         </div>
       </div>
 
-      {/* 2. DAILY PERFORMANCE DIAGNOSTIC HUB */}
+      {/* 2. REFINED HIGH-CONTRAST NEXT TACTICAL MOVE CARD */}
+      <div className="bg-linear-to-br from-emerald-600 via-teal-700 to-emerald-800 p-4 sm:p-5 rounded-2xl text-white shadow-md space-y-3 border border-emerald-500/30">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/20 pb-2">
+          <div className="flex items-center gap-2">
+            <span className="text-xl bg-white/20 w-8 h-8 rounded-lg flex items-center justify-center shrink-0">
+              {nextMove.icon}
+            </span>
+            <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-emerald-100">
+              Next Move: {nextMove.title}
+            </span>
+          </div>
+          <span className="text-[11px] font-bold text-white bg-black/25 px-2.5 py-1 rounded-lg border border-white/20 self-start sm:self-auto flex items-center gap-1 shrink-0">
+            <span>🕒</span>
+            <span>{formatTo12Hour(getLocalTimeString())}</span>
+          </span>
+        </div>
+
+        <p className="text-xs sm:text-sm font-semibold text-emerald-50 leading-relaxed">
+          {nextMove.action}
+        </p>
+
+        {/* SCREEN TIME DIGITAL HYGIENE FOOTER */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pt-2 border-t border-white/20 text-xs text-emerald-100">
+          <div className="flex items-center gap-1.5">
+            <span>📱 Screen Time: <strong className="text-white">{pillarMetrics.screenTimeLogged}h today</strong></span>
+            <span className="text-emerald-200">(Yesterday: {pillarMetrics.yesterdayScreenHours}h)</span>
+          </div>
+          <span className="text-[11px] font-bold bg-white/15 px-2 py-0.5 rounded-md border border-white/15 text-white self-start sm:self-auto">
+            {pillarMetrics.screenTimeLogged <= pillarMetrics.yesterdayScreenHours
+              ? '✓ Distraction Controlled'
+              : '⚠️ Screen time higher than yesterday'}
+          </span>
+        </div>
+      </div>
+
+      {/* 3. DAILY PERFORMANCE DEBRIEF HUB */}
       <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-base sm:text-lg font-bold text-slate-900">Daily Performance Diagnostic</h2>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900">Daily Performance Debrief</h2>
             <p className="text-xs text-slate-500">Cross-pillar triangulation across Diet, Training, Focus, and Sleep</p>
           </div>
 
@@ -835,93 +991,93 @@ Return ONLY JSON:
               type="button"
               onClick={() => runDailySynthesis()}
               disabled={isGeneratingSynthesis}
-              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 transition-all flex items-center gap-1 shrink-0"
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 transition-all flex items-center gap-1.5 shrink-0"
             >
               <span>⚡</span>
-              <span>{isGeneratingSynthesis ? `Analyzing (${synthesisSeconds}s)...` : 'Refresh Diagnostic'}</span>
+              <span>{isGeneratingSynthesis ? `Analyzing (${synthesisSeconds}s)...` : 'Sync Daily Debrief'}</span>
             </button>
           </div>
         </div>
 
-        {/* LOG FRESHNESS AWARENESS BANNER */}
+        {/* LOG FRESHNESS BANNER */}
         {aiSynthesis && (
-          <div className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+          <div className={`p-3 rounded-xl border text-xs leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 ${
             hasNewLogsSinceReport 
               ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold' 
               : 'bg-slate-50 border-slate-200 text-slate-600 font-medium'
           }`}>
-            <span className="truncate">
+            <span>
               {hasNewLogsSinceReport 
-                ? `⚡ New logs detected across tabs since ${aiSynthesis.generated_at_time_str}. Tap Refresh Diagnostic to update.`
-                : `✓ Report generated at ${aiSynthesis.generated_at_time_str}. Up to date (No new logs recorded).`}
+                ? `⚡ New logs recorded since ${aiSynthesis.generated_at_time_str}. Tap "Sync Daily Debrief" to update your strategy.`
+                : `✓ Debrief generated at ${aiSynthesis.generated_at_time_str}. Up to date (No new logs recorded).`}
             </span>
           </div>
         )}
 
-        {/* 4-PILLAR PROGRESS MATRIX (BALANCED 2-ROW NON-TRUNCATING LAYOUT) */}
+        {/* 4-PILLAR PROGRESS MATRIX (BALANCED TWO-ROW TILES - ZERO TRUNCATION) */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-xs font-semibold text-slate-700 truncate">🥗 Diet Adherence</span>
-              <span className="text-xs font-bold text-slate-900 shrink-0">{pillarMetrics.dietScore}%</span>
+            <div className="flex flex-col">
+              <span className="text-xs font-bold text-slate-800">🥗 Diet Adherence</span>
+              <span className="text-sm font-black text-slate-900 mt-0.5">{pillarMetrics.dietScore}%</span>
             </div>
-            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden my-1">
               <div className="bg-emerald-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.dietScore}%` }} />
             </div>
-            <span className="text-[10px] text-slate-500 font-medium block truncate">
+            <span className="text-[10px] text-slate-500 font-medium block">
               {pillarMetrics.caloriesConsumed}/{pillarMetrics.caloriesTarget} kcal ({pillarMetrics.proteinConsumed}g P)
             </span>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-xs font-semibold text-slate-700 truncate">🏋️ Physical Training</span>
-              <span className="text-xs font-bold text-slate-900 shrink-0">{pillarMetrics.workoutScore}%</span>
+            <div className="flex flex-col">
+              <span className="text-xs font-bold text-slate-800">🏋️ Physical Training</span>
+              <span className="text-sm font-black text-slate-900 mt-0.5">{pillarMetrics.workoutScore}%</span>
             </div>
-            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden my-1">
               <div className="bg-amber-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.workoutScore}%` }} />
             </div>
-            <span className="text-[10px] text-slate-500 font-medium block truncate">
+            <span className="text-[10px] text-slate-500 font-medium block">
               {pillarMetrics.isRestDay ? '🛌 Active Rest Day' : `${pillarMetrics.caloriesBurned}/${pillarMetrics.burnTarget} kcal`}
             </span>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-xs font-semibold text-slate-700 truncate">⚡ Habit Discipline</span>
-              <span className="text-xs font-bold text-slate-900 shrink-0">{pillarMetrics.habitScore}%</span>
+            <div className="flex flex-col">
+              <span className="text-xs font-bold text-slate-800">⚡ Habit Discipline</span>
+              <span className="text-sm font-black text-slate-900 mt-0.5">{pillarMetrics.habitScore}%</span>
             </div>
-            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden my-1">
               <div className="bg-indigo-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.habitScore}%` }} />
             </div>
-            <span className="text-[10px] text-slate-500 font-medium block truncate">
-              Non-negotiables & focus blocks
+            <span className="text-[10px] text-slate-500 font-medium block">
+              {pillarMetrics.habitsCompleted}/{pillarMetrics.totalHabits} non-negotiables
             </span>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-xs font-semibold text-slate-700 truncate">
-                🛌 Sleep ({pillarMetrics.sleepHoursLogged}h {pillarMetrics.isSleepFromYesterdayFallback ? 'Prior' : ''})
+            <div className="flex flex-col">
+              <span className="text-xs font-bold text-slate-800">
+                🛌 Sleep & Recovery {pillarMetrics.isSleepFromYesterdayFallback ? '(Prior)' : ''}
               </span>
-              <span className="text-xs font-bold text-slate-900 shrink-0">{pillarMetrics.recoveryScore}%</span>
+              <span className="text-sm font-black text-slate-900 mt-0.5">{pillarMetrics.recoveryScore}% ({pillarMetrics.sleepHoursLogged}h)</span>
             </div>
-            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+            <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden my-1">
               <div className="bg-sky-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.recoveryScore}%` }} />
             </div>
-            <span className="text-[10px] text-slate-500 font-medium block truncate">
+            <span className="text-[10px] text-slate-500 font-medium block">
               Target: 7.5h sleep / day
             </span>
           </div>
         </div>
 
-        {/* SCAN-FRIENDLY ACTIONABLE AI SYNTHESIS */}
+        {/* SCAN-FRIENDLY ACTIONABLE AI DEBRIEF */}
         {aiSynthesis && (
-          <div className="p-4 bg-slate-50/90 border border-slate-200 rounded-2xl space-y-3 shadow-2xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2">
-              <div className="flex items-center gap-2">
+          <div className="p-4 bg-slate-50/90 border border-slate-200 rounded-2xl space-y-3.5 shadow-2xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                  📌 Daily Executive Briefing
+                  📌 Daily Executive Debrief
                 </span>
                 <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
                   Persona: {aiPersona}
@@ -937,35 +1093,45 @@ Return ONLY JSON:
               </span>
             </div>
 
-            {/* APPRECIATION & SYNERGY */}
+            {/* STRENGTHS & DIGITAL HYGIENE */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-              <div className="p-2.5 bg-white border border-slate-200 border-l-4 border-l-emerald-500 rounded-xl space-y-1">
+              <div className="p-3 bg-white border border-slate-200 border-l-4 border-l-emerald-500 rounded-xl space-y-1 shadow-2xs">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-900 block">
-                  👏 Execution Acknowledgment
+                  👏 Positive Execution & Strengths
                 </span>
                 <p className="text-slate-700 leading-relaxed font-normal">
-                  {aiSynthesis.progressAppreciation}
+                  {aiSynthesis.strengthsAndProgress}
                 </p>
               </div>
 
-              <div className="p-2.5 bg-white border border-slate-200 border-l-4 border-l-indigo-500 rounded-xl space-y-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-900 block">
-                  ⚡ Cross-Pillar Synergy
+              <div className="p-3 bg-white border border-slate-200 border-l-4 border-l-amber-500 rounded-xl space-y-1 shadow-2xs">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900 block">
+                  📱 Productivity & Digital Hygiene
                 </span>
                 <p className="text-slate-700 leading-relaxed font-normal">
-                  {aiSynthesis.crossPillarSynergy}
+                  {aiSynthesis.digitalHygieneInsight}
                 </p>
               </div>
             </div>
 
-            {/* ACTION PROTOCOL (3 BULLETS) */}
-            <div className="space-y-1 pt-1">
+            {/* REMAINING DAY STRATEGY */}
+            <div className="p-3 bg-white border border-slate-200 border-l-4 border-l-indigo-500 rounded-xl space-y-1 shadow-2xs text-xs">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-900 block">
+                🎯 Remaining Hours Execution Strategy
+              </span>
+              <p className="text-slate-800 leading-relaxed font-normal">
+                {aiSynthesis.remainingDayStrategy}
+              </p>
+            </div>
+
+            {/* ACTION PROTOCOL */}
+            <div className="space-y-1.5 pt-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                Next Steps to Close the Day
+                Immediate Action Protocol
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {aiSynthesis.actionProtocol.map((cmd, i) => (
-                  <div key={i} className="p-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 flex items-center gap-1.5 shadow-2xs">
+                  <div key={i} className="p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 flex items-center gap-1.5 shadow-2xs">
                     <span className="text-emerald-600 font-bold shrink-0">✓</span>
                     <span className="truncate">{cmd}</span>
                   </div>
@@ -975,14 +1141,14 @@ Return ONLY JSON:
 
             {aiSynthesis.circadianGuidance && (
               <div className="p-2.5 bg-sky-50/70 border border-sky-200 rounded-xl text-xs text-sky-950 font-medium">
-                🕒 <strong>Circadian Sync:</strong> {aiSynthesis.circadianGuidance}
+                🕒 <strong>Circadian Timing:</strong> {aiSynthesis.circadianGuidance}
               </div>
             )}
           </div>
         )}
       </div>
 
-      {/* SECTION 3: DISCIPLINE SPRINT COUNTDOWN */}
+      {/* SECTION 4: DISCIPLINE SPRINT COUNTDOWN (WITH CUSTOM GOAL CATEGORY) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsSprintExpanded(!isSprintExpanded)}
@@ -1048,7 +1214,7 @@ Return ONLY JSON:
                 {activeChallenge.commitment_notes && (
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
-                      📌 Sprint Non-Negotiable Commitment
+                      📌 Sprint Commitment / Purpose
                     </span>
                     <p className="text-xs font-medium text-slate-800 italic leading-relaxed">
                       "{activeChallenge.commitment_notes}"
@@ -1057,7 +1223,7 @@ Return ONLY JSON:
                 )}
 
                 {/* OPTIONAL WEIGHT PROGRESSION BAR */}
-                {activeChallenge.challenge_type === 'weight' && hasWeightTargets && (
+                {(activeChallenge.challenge_type === 'weight' || activeChallenge.challenge_type === 'unified') && hasWeightTargets && (
                   <div className="p-3.5 bg-emerald-50/60 border border-emerald-200 rounded-2xl space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-emerald-950">Scale Weight Progression</span>
@@ -1076,7 +1242,7 @@ Return ONLY JSON:
                   </div>
                 )}
 
-                {activeChallenge.challenge_type === 'habit' && (
+                {(activeChallenge.challenge_type === 'habit' || activeChallenge.challenge_type === 'unified') && (
                   <div className="p-3.5 bg-indigo-50/60 border border-indigo-200 rounded-2xl space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-bold text-indigo-950">Sprint Deep Focus Hours</span>
@@ -1115,23 +1281,24 @@ Return ONLY JSON:
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600">
                     1. Select Challenge Mode *
                   </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[
-                      { id: 'weight', title: '🏋️ Weight Recomp Sprint', desc: 'Optional baseline & target weight reduction' },
-                      { id: 'habit', title: '⚡ Habit & Focus Sprint', desc: 'Target daily deep focus hours & streaks' },
-                      { id: 'unified', title: '👑 Unified Protocol', desc: 'Both weight loss and habit execution combined' },
+                      { id: 'weight', title: '🏋️ Weight Sprint', desc: 'Scale weight target' },
+                      { id: 'habit', title: '⚡ Habit & Focus', desc: 'Daily deep focus hours' },
+                      { id: 'unified', title: '👑 Unified Protocol', desc: 'Both weight & focus' },
+                      { id: 'custom', title: '🎯 Custom Goal', desc: 'Any open-ended sprint' },
                     ].map((mode) => (
                       <div
                         key={mode.id}
                         onClick={() => setNewChallengeType(mode.id as ChallengeType)}
-                        className={`p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between space-y-1 ${
+                        className={`p-2.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between space-y-1 ${
                           newChallengeType === mode.id
                             ? 'bg-emerald-50 border-emerald-500 shadow-2xs'
                             : 'bg-slate-50 border-slate-200 hover:border-slate-300'
                         }`}
                       >
                         <span className="text-xs font-bold text-slate-900">{mode.title}</span>
-                        <p className="text-[10px] text-slate-500 font-normal leading-relaxed">{mode.desc}</p>
+                        <p className="text-[10px] text-slate-500 font-normal leading-tight">{mode.desc}</p>
                       </div>
                     ))}
                   </div>
@@ -1140,11 +1307,12 @@ Return ONLY JSON:
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-1 border-t border-slate-100">
                   <div className="sm:col-span-2">
                     <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                      Custom Challenge Title (Optional)
+                      {newChallengeType === 'custom' ? 'Sprint Title *' : 'Custom Sprint Title (Optional)'}
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. 30-Day Lean Recomp Sprint"
+                      required={newChallengeType === 'custom'}
+                      placeholder={newChallengeType === 'custom' ? 'e.g. 56km Mountain Trek Prep' : 'e.g. 30-Day Lean Recomp Sprint'}
                       value={newChallengeTitle}
                       onChange={(e) => setNewChallengeTitle(e.target.value)}
                       className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
@@ -1194,7 +1362,7 @@ Return ONLY JSON:
                     />
                   </div>
 
-                  {newChallengeType !== 'habit' && (
+                  {(newChallengeType === 'weight' || newChallengeType === 'unified') && (
                     <>
                       <div>
                         <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
@@ -1226,7 +1394,7 @@ Return ONLY JSON:
                     </>
                   )}
 
-                  {newChallengeType === 'habit' && (
+                  {(newChallengeType === 'habit' || newChallengeType === 'unified') && (
                     <div className="sm:col-span-2">
                       <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
                         Daily Target Focus Hours *
@@ -1245,11 +1413,11 @@ Return ONLY JSON:
 
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
-                    Sprint Commitment & Non-Negotiables (Optional)
+                    Sprint Non-Negotiables & Purpose Note (Optional)
                   </label>
                   <textarea
                     rows={2}
-                    placeholder="e.g. Zero cheat meals on weekdays, minimum 7.5h sleep, train 5x/week."
+                    placeholder="e.g. 5x training per week, 7.5h sleep, dedicated to peak for my milestone."
                     value={commitmentNotes}
                     onChange={(e) => setCommitmentNotes(e.target.value)}
                     className="w-full p-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600 bg-white resize-y"
@@ -1270,7 +1438,7 @@ Return ONLY JSON:
         )}
       </div>
 
-      {/* SECTION 4: PAST SPRINTS ARCHIVE */}
+      {/* SECTION 5: PAST SPRINTS ARCHIVE */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsChallengesExpanded(!isChallengesExpanded)}
@@ -1419,6 +1587,74 @@ Return ONLY JSON:
                 className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer transition-all"
               >
                 📋 Copy Summary to Share
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: UNIFIED PRO SUBSCRIPTION */}
+      {showSubscriptionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-6 shadow-2xl space-y-5 text-center">
+            <div className="inline-flex items-center justify-center w-14 h-14 bg-emerald-100 rounded-2xl text-3xl">
+              🚀
+            </div>
+
+            <div className="space-y-1">
+              <h3 className="text-xl font-bold text-slate-900">
+                Upgrade to Zeno Pro
+              </h3>
+              <p className="text-xs text-slate-500 font-normal">
+                Unlock unlimited AI diet generation, custom split planning, and daily cross-pillar performance diagnostics without daily token caps.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1 text-left">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Monthly Pro</span>
+                <span className="text-base font-black text-slate-900">₹299 <span className="text-[10px] font-normal text-slate-400">/ mo</span></span>
+                <p className="text-[10px] text-slate-500">Flexible monthly access.</p>
+              </div>
+
+              <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-2xl space-y-1 relative overflow-hidden">
+                <span className="absolute top-1 right-1 text-[8px] font-bold bg-emerald-600 text-white px-1.5 py-0.5 rounded">SAVE 30%</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">Annual Pro</span>
+                <span className="text-base font-black text-emerald-950">₹2,499 <span className="text-[10px] font-normal text-emerald-700">/ yr</span></span>
+                <p className="text-[10px] text-emerald-800">Complete transformation pass.</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-left space-y-1.5 text-xs font-semibold text-slate-700">
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span> Unlimited Gemini AI Performance Briefings
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span> AI Diet Schedule & Multi-Day Meal Swaps
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-600 font-bold">✓</span> Full Workout Split Generation & Burn Diagnostics
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  alert('Opening payment gateway (Razorpay / Stripe integration)...');
+                  setShowSubscriptionModal(false);
+                }}
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl transition-all shadow-xs cursor-pointer"
+              >
+                Proceed to Secure Checkout
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSubscriptionModal(false)}
+                className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-all cursor-pointer"
+              >
+                Continue with Free Daily Quota
               </button>
             </div>
           </div>

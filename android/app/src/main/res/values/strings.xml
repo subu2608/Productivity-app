@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">UyirMei</string>
+    <string name="title_activity_main">UyirMei</string>
+    <string name="package_name">com.zeno.app</string>
+    <string name="custom_url_scheme">com.zeno.app</string>
+</resources>

@@ -19,6 +19,13 @@ export interface WeeklyMedal {
   ai_debrief: string;
 }
 
+const REWARD_TEMPLATES = [
+  { title: '☕ Specialty Coffee / Treat', cost: 300 },
+  { title: '🎬 Guilt-Free Movie Night', cost: 750 },
+  { title: '🍕 Favorite Cheat Meal', cost: 1200 },
+  { title: '👟 New Fitness / Tech Gear', cost: 3500 },
+];
+
 const callGeminiWithRetry = async <T,>(
   apiCall: () => Promise<T>,
   retries = 2,
@@ -50,6 +57,9 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
     dailyLogXp: 0,
   });
 
+  // User Coaching Persona
+  const [aiPersona, setAiPersona] = useState<string>('Stoic / No-Excuses');
+
   // Self-Reward Vault State
   const [rewards, setRewards] = useState<RewardItem[]>([]);
   const [showRewardModal, setShowRewardModal] = useState<boolean>(false);
@@ -70,10 +80,23 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
   };
 
   useEffect(() => {
+    fetchUserPersona();
     calculateTotalUserXp();
     fetchUserRewards();
     loadCachedMedals();
   }, [userId]);
+
+  const fetchUserPersona = async () => {
+    const { data } = await supabase
+      .from('profiles')
+      .select('ai_coaching_persona')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (data?.ai_coaching_persona) {
+      setAiPersona(data.ai_coaching_persona);
+    }
+  };
 
   // Load Weekly Medals from LocalStorage
   const loadCachedMedals = () => {
@@ -81,41 +104,41 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
     if (cached) {
       try {
         setWeeklyMedals(JSON.parse(cached));
+        return;
       } catch (e) {}
-    } else {
-      // Default initial milestone medal
-      setWeeklyMedals([
-        {
-          week_label: 'Protocol Launch Week',
-          medal_type: 'Gold',
-          score_pct: 92,
-          ai_debrief: 'Outstanding execution in establishing initial habits and logging baseline metrics.',
-        },
-      ]);
     }
+
+    setWeeklyMedals([
+      {
+        week_label: 'Protocol Launch Week',
+        medal_type: 'Gold',
+        score_pct: 90,
+        ai_debrief: 'Solid execution in setting baseline tracking and non-negotiables.',
+      },
+    ]);
   };
 
-  // LOCAL XP ENGINE: Dynamically calculates earned XP across all database logs
+  // XP Engine: Dynamically calculates earned XP across all database logs
   const calculateTotalUserXp = async () => {
     const [{ data: habitLogs }, { data: workouts }, { data: dailyLogs }, { data: goals }] =
       await Promise.all([
-        supabase.from('habit_logs').select('*').eq('user_id', userId),
-        supabase.from('daily_workout_logs').select('*').eq('user_id', userId),
-        supabase.from('daily_logs').select('*').eq('user_id', userId),
-        supabase.from('user_goals').select('*').eq('user_id', userId),
+        supabase.from('habit_logs').select('is_completed, logged_duration_mins').eq('user_id', userId),
+        supabase.from('daily_workout_logs').select('is_completed').eq('user_id', userId),
+        supabase.from('daily_logs').select('id').eq('user_id', userId),
+        supabase.from('user_goals').select('status').eq('user_id', userId),
       ]);
 
-    // 1. Habit XP: +15 XP for completed, +1 XP per 3 logged focus minutes
+    // 1. Habit XP: +15 XP per habit, +1 XP per 3 focus minutes logged
     const habitsXp = (habitLogs || []).reduce((acc, h) => {
       let pts = h.is_completed ? 15 : 0;
       pts += Math.floor((h.logged_duration_mins || 0) / 3);
       return acc + pts;
     }, 0);
 
-    // 2. Workout XP: +25 XP per completed workout session
-    const bodyXp = (workouts || []).filter((w) => w.is_completed).length * 25;
+    // 2. Workout XP: +30 XP per completed workout
+    const bodyXp = (workouts || []).filter((w) => w.is_completed).length * 30;
 
-    // 3. Daily Log XP: +20 XP per logged day (sleep, screen time, journal)
+    // 3. Daily Log XP: +20 XP per logged day
     const dailyLogXp = (dailyLogs || []).length * 20;
 
     // 4. Goals XP: +150 XP per Achieved Goal
@@ -139,14 +162,18 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
     }
   };
 
-  const handleAddReward = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newRewardTitle.trim() || !newRewardCost || parseInt(newRewardCost, 10) <= 0) return;
+  const handleAddReward = async (e?: React.FormEvent, customTitle?: string, customCost?: number) => {
+    if (e) e.preventDefault();
+
+    const titleToSave = customTitle || newRewardTitle.trim();
+    const costToSave = customCost || parseInt(newRewardCost, 10);
+
+    if (!titleToSave || isNaN(costToSave) || costToSave <= 0) return;
 
     const payload = {
       user_id: userId,
-      title: newRewardTitle.trim(),
-      xp_cost: parseInt(newRewardCost, 10),
+      title: titleToSave,
+      xp_cost: costToSave,
       is_claimed: false,
     };
 
@@ -163,12 +190,13 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
   const handleClaimReward = async (reward: RewardItem) => {
     if (!reward.id || reward.is_claimed) return;
 
-    if (totalXpEarned < reward.xp_cost) {
-      alert(`You need ${reward.xp_cost - totalXpEarned} more XP to unlock this reward! Keep executing daily.`);
+    if (availableXp < reward.xp_cost) {
+      alert(`You need ${reward.xp_cost - availableXp} more XP to unlock this reward. Keep executing!`);
       return;
     }
 
-    if (!window.confirm(`Claim "${reward.title}"? Treat yourself for earning ${reward.xp_cost} XP!`)) return;
+    const confirmClaim = window.confirm(`Claim "${reward.title}"? Enjoy your reward for earning ${reward.xp_cost} XP!`);
+    if (!confirmClaim) return;
 
     await supabase
       .from('user_rewards')
@@ -183,7 +211,7 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
     fetchUserRewards();
   };
 
-  // ON-DEMAND GEMINI WEEKLY PERFORMANCE AUDIT
+  // On-Demand Weekly Performance Audit
   const runWeeklyMedalAudit = async () => {
     setIsAuditingWeek(true);
 
@@ -196,16 +224,17 @@ export function RewardsTrackerTab({ userId }: { userId: string }) {
       }
 
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Perform a weekly execution debrief based on cumulative stats:
+      const prompt = `You are Zeno's Executive Performance Coach with persona "${aiPersona}".
+Perform a weekly discipline and reward audit:
 - Total Protocol XP: ${totalXpEarned}
-- Habit Execution XP: ${xpBreakdown.habitsXp}
-- Fitness XP: ${xpBreakdown.bodyXp}
-- Goal Achievement XP: ${xpBreakdown.goalsXp}
+- Habits & Deep Focus XP: ${xpBreakdown.habitsXp}
+- Fitness Training XP: ${xpBreakdown.bodyXp}
+- Goal Checkpoints XP: ${xpBreakdown.goalsXp}
 
-Tasks:
-1. Determine weekly completion score percentage (integer 50-100).
+TASKS:
+1. Determine weekly completion percentage score (integer 50-100).
 2. Award medal_type ("Bronze", "Silver", "Gold", or "Diamond").
-3. Write a 1-sentence high-performance debrief statement.
+3. Write a 1-sentence punchy debrief in your persona's tone.
 
 Return ONLY JSON:
 {
@@ -231,7 +260,7 @@ Return ONLY JSON:
           week_label: `Week of ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
           medal_type: parsed.medal_type || 'Gold',
           score_pct: parsed.score_pct || 88,
-          ai_debrief: parsed.ai_debrief || 'Strong protocol adherence across habits and fitness tracking.',
+          ai_debrief: parsed.ai_debrief || 'Consistent protocol execution across habits and training.',
         };
 
         const updatedList = [newMedal, ...weeklyMedals];
@@ -245,7 +274,7 @@ Return ONLY JSON:
     }
   };
 
-  // Level & Rank Calculations
+  // Level & Rank System
   const currentLevel = Math.floor(totalXpEarned / 500) + 1;
   const xpInCurrentLevel = totalXpEarned % 500;
   const levelProgressPct = Math.round((xpInCurrentLevel / 500) * 100);
@@ -264,42 +293,52 @@ Return ONLY JSON:
   const availableXp = Math.max(0, totalXpEarned - spentXp);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       
       {/* 1. EXECUTIVE LEVEL & XP PROGRESS BANNER */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-black uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-black uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-lg border border-emerald-300">
                 Level {currentLevel}
               </span>
-              <span className="text-sm font-black text-slate-900">{getRankTitle(currentLevel)}</span>
+              <span className="text-sm sm:text-base font-black text-slate-900">
+                {getRankTitle(currentLevel)}
+              </span>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Earn XP by completing habits, workouts, daily reflections, and strategic goals
+              Earn XP across Habits, Workouts, Reflections, and Strategic Milestones
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-center">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Total Lifetime XP</span>
-              <span className="text-lg font-black text-slate-900">⭐ {totalXpEarned.toLocaleString()}</span>
+          <div className="grid grid-cols-2 gap-2 self-start sm:self-auto w-full sm:w-auto">
+            <div className="p-2.5 sm:p-3 bg-slate-50 border border-slate-200 rounded-xl text-center">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                Total Lifetime XP
+              </span>
+              <span className="text-base sm:text-lg font-black text-slate-900">
+                ⭐ {totalXpEarned.toLocaleString()}
+              </span>
             </div>
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center">
-              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">Available Vault XP</span>
-              <span className="text-lg font-black text-emerald-950">💎 {availableXp.toLocaleString()}</span>
+            <div className="p-2.5 sm:p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-center">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 block">
+                Spendable Vault XP
+              </span>
+              <span className="text-base sm:text-lg font-black text-emerald-950">
+                💎 {availableXp.toLocaleString()}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* Level XP Progress Bar */}
-        <div className="space-y-1">
+        {/* Level Progress Bar */}
+        <div className="space-y-1.5">
           <div className="flex justify-between text-xs font-bold text-slate-600">
             <span>Level {currentLevel} Progress</span>
             <span>{xpInCurrentLevel} / 500 XP to Level {currentLevel + 1} ({levelProgressPct}%)</span>
           </div>
-          <div className="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
+          <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
             <div
               className="bg-emerald-600 h-full transition-all duration-500 rounded-full"
               style={{ width: `${levelProgressPct}%` }}
@@ -307,64 +346,84 @@ Return ONLY JSON:
           </div>
         </div>
 
-        {/* XP EARNED BREAKDOWN TILES */}
+        {/* XP Breakdown Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs font-bold">
-          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-            <span className="text-[10px] text-slate-400 block uppercase">⚡ Habits & Focus</span>
-            <span className="text-slate-800">+{xpBreakdown.habitsXp} XP</span>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between">
+            <span className="text-[10px] text-slate-400 uppercase">⚡ Habits & Focus</span>
+            <span className="text-slate-900 mt-0.5">+{xpBreakdown.habitsXp} XP</span>
           </div>
-          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-            <span className="text-[10px] text-slate-400 block uppercase">🏋️ Fitness & Workouts</span>
-            <span className="text-slate-800">+{xpBreakdown.bodyXp} XP</span>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between">
+            <span className="text-[10px] text-slate-400 uppercase">🏋️ Workouts</span>
+            <span className="text-slate-900 mt-0.5">+{xpBreakdown.bodyXp} XP</span>
           </div>
-          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-            <span className="text-[10px] text-slate-400 block uppercase">✍️ Daily Journal Logs</span>
-            <span className="text-slate-800">+{xpBreakdown.dailyLogXp} XP</span>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between">
+            <span className="text-[10px] text-slate-400 uppercase">✍️ Daily Logs</span>
+            <span className="text-slate-900 mt-0.5">+{xpBreakdown.dailyLogXp} XP</span>
           </div>
-          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
-            <span className="text-[10px] text-slate-400 block uppercase">🎯 Strategic Goals</span>
-            <span className="text-slate-800">+{xpBreakdown.goalsXp} XP</span>
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between">
+            <span className="text-[10px] text-slate-400 uppercase">🎯 Goals</span>
+            <span className="text-slate-900 mt-0.5">+{xpBreakdown.goalsXp} XP</span>
           </div>
         </div>
       </div>
 
-      {/* 2. SELF-REWARD VAULT (REAL-LIFE INCENTIVES) */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+      {/* 2. SELF-REWARD VAULT */}
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-xl font-black text-slate-900">🎁 Self-Reward Vault</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Set real-life treats and redeem them using earned Zeno XP
+            <h2 className="text-base sm:text-lg font-black text-slate-900">🎁 Self-Reward Vault</h2>
+            <p className="text-xs text-slate-500">
+              Set real-world rewards and redeem them using earned spendable XP
             </p>
           </div>
 
           <button
             type="button"
             onClick={() => setShowRewardModal(true)}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs"
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs self-start sm:self-auto"
           >
-            + Add Personal Reward
+            + Add Reward
           </button>
         </div>
 
+        {/* 1-Tap Quick Reward Preset Chips */}
+        <div className="space-y-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+            Quick Add Templates:
+          </span>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {REWARD_TEMPLATES.map((tmpl, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => handleAddReward(undefined, tmpl.title, tmpl.cost)}
+                className="px-2.5 py-1.5 bg-slate-50 hover:bg-emerald-50 text-slate-700 hover:text-emerald-900 border border-slate-200 hover:border-emerald-300 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition-all shrink-0"
+              >
+                + {tmpl.title} ({tmpl.cost} XP)
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Rewards List */}
         {rewards.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
             {rewards.map((reward) => {
               const canAfford = availableXp >= reward.xp_cost;
 
               return (
                 <div
                   key={reward.id}
-                  className={`p-4 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                  className={`p-3.5 sm:p-4 rounded-2xl border transition-all flex items-center justify-between gap-2.5 ${
                     reward.is_claimed
                       ? 'bg-slate-50 border-slate-200 opacity-60'
                       : canAfford
-                      ? 'bg-emerald-50/40 border-emerald-300'
+                      ? 'bg-emerald-50/40 border-emerald-300 shadow-2xs'
                       : 'bg-white border-slate-200'
                   }`}
                 >
-                  <div>
-                    <span className={`text-sm font-bold block ${reward.is_claimed ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                  <div className="min-w-0 flex-1">
+                    <span className={`text-xs sm:text-sm font-bold block wrap-break-word ${reward.is_claimed ? 'line-through text-slate-400' : 'text-slate-900'}`}>
                       {reward.title}
                     </span>
                     <span className="text-xs font-black text-emerald-700 mt-0.5 block">
@@ -372,9 +431,9 @@ Return ONLY JSON:
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {reward.is_claimed ? (
-                      <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-3 py-1 rounded-xl">
+                      <span className="text-[11px] font-bold text-emerald-900 bg-emerald-100 px-2.5 py-1 rounded-lg">
                         Claimed ✓
                       </span>
                     ) : (
@@ -382,13 +441,13 @@ Return ONLY JSON:
                         type="button"
                         onClick={() => handleClaimReward(reward)}
                         disabled={!canAfford}
-                        className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                           canAfford
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
                             : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
                         }`}
                       >
-                        {canAfford ? 'Redeem Reward 🎁' : 'Need More XP'}
+                        {canAfford ? 'Redeem 🎁' : 'Locked'}
                       </button>
                     )}
 
@@ -397,7 +456,7 @@ Return ONLY JSON:
                       onClick={() => reward.id && handleDeleteReward(reward.id)}
                       className="text-xs font-bold text-rose-500 hover:bg-rose-50 p-1.5 rounded-lg cursor-pointer"
                     >
-                      Delete
+                      ✕
                     </button>
                   </div>
                 </div>
@@ -405,23 +464,23 @@ Return ONLY JSON:
             })}
           </div>
         ) : (
-          <div className="py-8 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-2">
+          <div className="py-8 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-1.5">
             <span className="text-2xl">🎁</span>
-            <p className="text-xs font-bold text-slate-700">No personal rewards added yet.</p>
+            <p className="text-xs font-bold text-slate-700">No custom rewards in your vault yet.</p>
             <p className="text-[11px] text-slate-400">
-              Add treats like "Favorite Cheat Meal (500 XP)" or "New Workout Gear (2500 XP)".
+              Tap a quick template above or create your own custom incentives.
             </p>
           </div>
         )}
       </div>
 
       {/* 3. WEEKLY PERFORMANCE MEDAL CABINET */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+      <div className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
-            <h2 className="text-xl font-black text-slate-900">🏅 Weekly Medal Cabinet</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Weekly execution badges awarded based on protocol adherence
+            <h2 className="text-base sm:text-lg font-black text-slate-900">🏅 Weekly Medal Cabinet</h2>
+            <p className="text-xs text-slate-500">
+              Weekly execution badges awarded by AI performance audits
             </p>
           </div>
 
@@ -429,9 +488,10 @@ Return ONLY JSON:
             type="button"
             onClick={runWeeklyMedalAudit}
             disabled={isAuditingWeek}
-            className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 self-start sm:self-auto"
+            className="px-3.5 py-2 bg-slate-900 hover:bg-black text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 transition-all self-start sm:self-auto flex items-center gap-1.5"
           >
-            {isAuditingWeek ? 'Gemini Auditing Week...' : '⚡ Audit Weekly Performance'}
+            <span>⚡</span>
+            <span>{isAuditingWeek ? 'Auditing Week...' : 'Audit Weekly Performance'}</span>
           </button>
         </div>
 
@@ -451,17 +511,17 @@ Return ONLY JSON:
             return (
               <div
                 key={idx}
-                className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2 flex items-start gap-3"
+                className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-1.5 flex items-start gap-3"
               >
-                <span className="text-3xl">{medalIcon}</span>
-                <div className="space-y-1 flex-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-slate-900">{medal.week_label}</span>
-                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${badgeColor}`}>
+                <span className="text-2xl sm:text-3xl shrink-0">{medalIcon}</span>
+                <div className="space-y-1 flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-slate-900 truncate">{medal.week_label}</span>
+                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border shrink-0 ${badgeColor}`}>
                       {medal.medal_type} ({medal.score_pct}%)
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600 font-medium italic leading-relaxed">
+                  <p className="text-xs text-slate-600 font-medium italic leading-relaxed wrap-break-word">
                     "{medal.ai_debrief}"
                   </p>
                 </div>
@@ -473,16 +533,25 @@ Return ONLY JSON:
 
       {/* ADD PERSONAL REWARD MODAL */}
       {showRewardModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-black text-slate-900 border-b border-slate-100 pb-2">
-              Add Personal Reward
-            </h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h3 className="text-base sm:text-lg font-black text-slate-900">
+                Add Custom Reward
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRewardModal(false)}
+                className="text-slate-400 hover:text-slate-700 font-bold p-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
 
-            <form onSubmit={handleAddReward} className="space-y-3">
+            <form onSubmit={handleAddReward} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
-                  Reward Name / Title *
+                  Reward Title *
                 </label>
                 <input
                   type="text"
@@ -490,7 +559,7 @@ Return ONLY JSON:
                   placeholder="e.g. Favorite Cheat Meal / Buy Tech Accessory"
                   value={newRewardTitle}
                   onChange={(e) => setNewRewardTitle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-900 outline-none focus:border-emerald-600"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                 />
               </div>
 
@@ -506,11 +575,11 @@ Return ONLY JSON:
                   placeholder="e.g. 500"
                   value={newRewardCost}
                   onChange={(e) => setNewRewardCost(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 outline-none focus:border-emerald-600"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold text-slate-900 outline-none focus:border-emerald-600 bg-white"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowRewardModal(false)}

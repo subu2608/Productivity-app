@@ -383,20 +383,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     localStorage.setItem(key, JSON.stringify(nutrition));
   };
 
-  const getLocalDailyLogs = (dateStr: string): FoodLogItem[] => {
-    const cached = localStorage.getItem(`zeno_daily_food_logs_${userId}_${dateStr}`);
-    if (!cached) return [];
-    try {
-      return JSON.parse(cached);
-    } catch (e) {
-      return [];
-    }
-  };
-
-  const saveLocalDailyLogs = (dateStr: string, logs: FoodLogItem[]) => {
-    localStorage.setItem(`zeno_daily_food_logs_${userId}_${dateStr}`, JSON.stringify(logs));
-  };
-
   const loadCachedWeeklyPlan = () => {
     const cached = localStorage.getItem(`zeno_weekly_diet_plan_${userId}`);
     const cachedAdvice = localStorage.getItem(`zeno_diet_coaching_${userId}`);
@@ -526,14 +512,9 @@ export function DietTrackerTab({ userId }: { userId: string }) {
       fiber_g: item.fiber_g,
     };
 
-    const updatedLib = [...foodLibrary.filter((f) => f.food_name.toLowerCase() !== payload.food_name.toLowerCase()), payload];
-    setFoodLibrary(updatedLib);
-    localStorage.setItem(`zeno_food_library_${userId}`, JSON.stringify(updatedLib));
-
-    try {
-      await supabase.from('food_library').upsert(payload, { onConflict: 'user_id,food_name' });
-    } catch (e) {
-      console.warn('Food library cloud sync bypassed.');
+    const { data } = await supabase.from('food_library').upsert(payload, { onConflict: 'user_id,food_name' }).select().single();
+    if (data) {
+      setFoodLibrary((prev) => [...prev.filter((f) => f.food_name.toLowerCase() !== payload.food_name.toLowerCase()), data]);
     }
   };
 
@@ -605,7 +586,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
     if (data) {
       setTargets({
-        daily_calories: data.daily_calories,
+        daily_calories: Number(data.daily_calories),
         protein_grams: Number(data.protein_grams),
         carbs_grams: Number(data.carbs_grams),
         fat_grams: Number(data.fat_grams),
@@ -617,42 +598,33 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   };
 
   const fetchFoodLogs = async (dateStr: string) => {
-    const localLogs = getLocalDailyLogs(dateStr);
-
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('food_logs')
       .select('*')
       .eq('user_id', userId)
       .eq('log_date', dateStr)
       .order('created_at', { ascending: true });
 
-    let dbLogs: FoodLogItem[] = [];
-    if (data && data.length > 0) {
-      dbLogs = data.map((item) => ({
-        id: item.id,
-        log_date: item.log_date,
-        meal_slot: item.meal_slot || 'Breakfast',
-        time_consumed: item.time_consumed || '',
-        food_name: item.food_name,
-        unit_type: (item.unit_type === 'grams' || item.unit_type === 'ml') ? item.unit_type : 'count',
-        portion_value: Number(item.portion_value || item.servings_count || 1),
-        calories: Math.round(Number(item.calories) || 0),
-        protein_g: Number(item.protein_g) || 0,
-        carbs_g: Number(item.carbs_g) || 0,
-        fat_g: Number(item.fat_g) || 0,
-        fiber_g: Number(item.fiber_g) || 0,
-      }));
+    if (!error && data) {
+      setFoodLogs(
+        data.map((item) => ({
+          id: item.id,
+          log_date: item.log_date,
+          meal_slot: item.meal_slot || 'Breakfast',
+          time_consumed: item.time_consumed || '',
+          food_name: item.food_name,
+          unit_type: (item.unit_type === 'grams' || item.unit_type === 'ml') ? item.unit_type : 'count',
+          portion_value: Number(item.portion_value || item.servings_count || 1),
+          calories: Math.round(Number(item.calories) || 0),
+          protein_g: Number(item.protein_g) || 0,
+          carbs_g: Number(item.carbs_g) || 0,
+          fat_g: Number(item.fat_g) || 0,
+          fiber_g: Number(item.fiber_g) || 0,
+        }))
+      );
+    } else {
+      setFoodLogs([]);
     }
-
-    const mergedMap = new Map<string, FoodLogItem>();
-    [...localLogs, ...dbLogs].forEach((item) => {
-      const key = item.id || `${item.meal_slot}_${item.food_name.trim().toLowerCase()}_${item.portion_value}`;
-      mergedMap.set(key, item);
-    });
-
-    const finalLogs = Array.from(mergedMap.values());
-    setFoodLogs(finalLogs);
-    saveLocalDailyLogs(dateStr, finalLogs);
   };
 
   const fetchCompulsoryChecklist = async (dateStr: string) => {
@@ -686,9 +658,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     if (logs) {
       setCompletedCompulsoryIds(new Set(logs.map((l) => l.item_id)));
     } else {
-      const cached = localStorage.getItem(`zeno_compulsory_logs_${userId}_${dateStr}`);
-      if (cached) setCompletedCompulsoryIds(new Set(JSON.parse(cached)));
-      else setCompletedCompulsoryIds(new Set());
+      setCompletedCompulsoryIds(new Set());
     }
   };
 
@@ -896,16 +866,6 @@ Return ONLY a JSON object:
       fiber_g: Number(meal.fiber_g) || 0,
     };
 
-    const updatedLogs = [...foodLogs, payload];
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
-
-    const updatedPlan = weeklyDietPlan.map((day) => ({
-      ...day,
-      meals: day.meals.map((m) => (m.id === meal.id ? { ...m, is_logged: true } : m)),
-    }));
-    saveCachedWeeklyPlan(updatedPlan);
-
     const dbPayload = {
       user_id: userId,
       ...payload,
@@ -913,7 +873,15 @@ Return ONLY a JSON object:
       weight_grams: payload.unit_type === 'grams' ? payload.portion_value : 100,
     };
 
-    await supabase.from('food_logs').insert(dbPayload);
+    const { error } = await supabase.from('food_logs').insert(dbPayload);
+    if (!error) {
+      const updatedPlan = weeklyDietPlan.map((day) => ({
+        ...day,
+        meals: day.meals.map((m) => (m.id === meal.id ? { ...m, is_logged: true } : m)),
+      }));
+      saveCachedWeeklyPlan(updatedPlan);
+      fetchFoodLogs(selectedDate);
+    }
   };
 
   const handleSwapAiMeal = async (e: React.FormEvent) => {
@@ -993,14 +961,7 @@ Return ONLY a JSON object:
   };
 
   const executeUntickCompulsory = async (item: CompulsoryItem) => {
-    const updatedSet = new Set(completedCompulsoryIds);
-    updatedSet.delete(item.id);
-
     const autoLogName = `📌 ${item.item_name} (${item.portion_desc})`;
-
-    const updatedLogs = foodLogs.filter((f) => f.food_name !== autoLogName);
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
 
     await supabase
       .from('compulsory_food_logs')
@@ -1016,20 +977,14 @@ Return ONLY a JSON object:
       .eq('log_date', selectedDate)
       .eq('food_name', autoLogName);
 
-    setCompletedCompulsoryIds(updatedSet);
-    localStorage.setItem(
-      `zeno_compulsory_logs_${userId}_${selectedDate}`,
-      JSON.stringify(Array.from(updatedSet))
-    );
+    fetchCompulsoryChecklist(selectedDate);
+    fetchFoodLogs(selectedDate);
   };
 
   const confirmCompulsoryLog = async () => {
     if (!pendingCompulsoryItem) return;
 
     const item = pendingCompulsoryItem;
-    const updatedSet = new Set(completedCompulsoryIds);
-    updatedSet.add(item.id);
-
     const autoLogName = `📌 ${item.item_name} (${item.portion_desc})`;
     const portionVal = Number(item.portion_value) || 1;
 
@@ -1047,16 +1002,12 @@ Return ONLY a JSON object:
       fiber_g: Number(item.fiber_g) || 0,
     };
 
-    const updatedLogs = [...foodLogs, payload];
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
-
     await supabase.from('compulsory_food_logs').upsert({
       user_id: userId,
       item_id: item.id,
       log_date: selectedDate,
       is_completed: true,
-    });
+    }, { onConflict: 'user_id,item_id,log_date' });
 
     const dbPayload = {
       user_id: userId,
@@ -1067,13 +1018,9 @@ Return ONLY a JSON object:
 
     await supabase.from('food_logs').insert(dbPayload);
 
-    setCompletedCompulsoryIds(updatedSet);
-    localStorage.setItem(
-      `zeno_compulsory_logs_${userId}_${selectedDate}`,
-      JSON.stringify(Array.from(updatedSet))
-    );
-
     setPendingCompulsoryItem(null);
+    fetchCompulsoryChecklist(selectedDate);
+    fetchFoodLogs(selectedDate);
   };
 
   const handleAddCompulsoryItem = async (e: React.FormEvent) => {
@@ -1132,7 +1079,6 @@ Return ONLY a JSON object:
           };
         }
       } catch (err) {
-        console.error('Natural compulsory parsing fallback:', err);
         name = naturalCompulsoryQuery.trim();
       }
     } else {
@@ -1192,9 +1138,7 @@ Return ONLY a JSON object:
               ...nutrition,
             });
           }
-        } catch (err) {
-          console.error('Compulsory item calculation fallback used:', err);
-        }
+        } catch (err) {}
       }
     }
 
@@ -1215,8 +1159,9 @@ Return ONLY a JSON object:
       .select()
       .single();
 
-    const newItem: CompulsoryItem = data || { id: Date.now().toString(), ...payload };
-    setCompulsoryItems((prev) => [...prev, newItem]);
+    if (data) {
+      setCompulsoryItems((prev) => [...prev, data]);
+    }
 
     setNaturalCompulsoryQuery('');
     setNewCompulsoryName('');
@@ -1240,7 +1185,6 @@ Return ONLY a JSON object:
 
     const enteredVal = parseFloat(portionValue) || 1;
     const normalizedName = foodName.trim().toLowerCase();
-
     const cachedItem = getCachedNutrition(normalizedName, unitType);
 
     let nutrition = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 };
@@ -1313,7 +1257,6 @@ Return ONLY a JSON object:
           };
         }
       } catch (err) {
-        console.error('AI food breakdown fallback used:', err);
         const baseCals = unitType === 'count' ? 120 : enteredVal * 1.5;
         nutrition = {
           calories: Math.round(baseCals),
@@ -1335,10 +1278,6 @@ Return ONLY a JSON object:
       ...nutrition,
     };
 
-    const updatedLogs = [...foodLogs, payload];
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
-
     const dbPayload = {
       user_id: userId,
       ...payload,
@@ -1346,7 +1285,12 @@ Return ONLY a JSON object:
       weight_grams: unitType === 'grams' ? enteredVal : 100,
     };
 
-    await supabase.from('food_logs').insert(dbPayload);
+    const { error } = await supabase.from('food_logs').insert(dbPayload);
+    if (!error) {
+      fetchFoodLogs(selectedDate);
+    } else {
+      alert(`Database Insert Error: ${error.message}`);
+    }
 
     if (saveToLibraryChecked) {
       handleSaveToFoodLibrary({
@@ -1422,9 +1366,7 @@ Return ONLY a JSON object:
       } else if (objectMatch) {
         parsedItemsList = [JSON.parse(objectMatch[0])];
       }
-    } catch (err) {
-      console.error('Natural language AI parsing error:', err);
-    }
+    } catch (err) {}
 
     if (parsedItemsList.length === 0) {
       const rawSplits = naturalMealQuery.split(',').map((s) => s.trim()).filter(Boolean);
@@ -1445,8 +1387,6 @@ Return ONLY a JSON object:
       });
     }
 
-    const newEntries: FoodLogItem[] = [];
-
     for (const item of parsedItemsList) {
       const uType: 'count' | 'grams' | 'ml' = (item.unit_type === 'grams' || item.unit_type === 'ml') ? item.unit_type : 'count';
       const pVal = Number(item.portion_value) || 1;
@@ -1464,8 +1404,6 @@ Return ONLY a JSON object:
         fat_g: Number(item.fat_g) || 3,
         fiber_g: Number(item.fiber_g) || 1,
       };
-
-      newEntries.push(payload);
 
       const dbPayload = {
         user_id: userId,
@@ -1488,23 +1426,12 @@ Return ONLY a JSON object:
       });
     }
 
-    const updatedLogs = [...foodLogs, ...newEntries];
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
-
+    fetchFoodLogs(selectedDate);
     setNaturalMealQuery('');
     setIsParsingNaturalText(false);
   };
 
   const deleteFoodLog = async (itemToDelete: FoodLogItem) => {
-    const updatedLogs = foodLogs.filter((i) => {
-      if (itemToDelete.id && i.id) return i.id !== itemToDelete.id;
-      return !(i.food_name === itemToDelete.food_name && i.meal_slot === itemToDelete.meal_slot);
-    });
-
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
-
     if (itemToDelete.id) {
       await supabase.from('food_logs').delete().eq('id', itemToDelete.id);
     } else {
@@ -1516,6 +1443,7 @@ Return ONLY a JSON object:
         .eq('meal_slot', itemToDelete.meal_slot)
         .eq('food_name', itemToDelete.food_name);
     }
+    fetchFoodLogs(selectedDate);
   };
 
   const openEditLogModal = (item: FoodLogItem) => {
@@ -1550,14 +1478,6 @@ Return ONLY a JSON object:
       fiber_g: parseFloat(editFiber) || 0,
     };
 
-    const updatedLogs = foodLogs.map((i) => {
-      if (editingLogItem.id && i.id) return i.id === editingLogItem.id ? updatedItem : i;
-      return i.food_name === editingLogItem.food_name && i.meal_slot === editingLogItem.meal_slot ? updatedItem : i;
-    });
-
-    setFoodLogs(updatedLogs);
-    saveLocalDailyLogs(selectedDate, updatedLogs);
-
     if (editingLogItem.id) {
       await supabase
         .from('food_logs')
@@ -1578,6 +1498,7 @@ Return ONLY a JSON object:
     }
 
     setEditingLogItem(null);
+    fetchFoodLogs(selectedDate);
   };
 
   const totals: MacroTotals = foodLogs.reduce(
@@ -1651,7 +1572,7 @@ Return ONLY a JSON object:
             <span className="text-[10px] font-bold uppercase text-emerald-800 block">Calories</span>
             <span className="text-lg font-bold text-emerald-950">{totals.cals} / {targets.daily_calories} kcal</span>
             <div className="w-full bg-emerald-200 h-1.5 rounded-full overflow-hidden">
-              <div className="bg-emerald-600 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.cals / targets.daily_calories) * 100)}%` }} />
+              <div className="bg-emerald-600 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.cals / (targets.daily_calories || 1)) * 100)}%` }} />
             </div>
           </div>
 
@@ -1659,7 +1580,7 @@ Return ONLY a JSON object:
             <span className="text-[10px] font-bold uppercase text-slate-500 block">Protein</span>
             <span className="text-lg font-bold text-slate-900">{totals.protein.toFixed(1)} / {targets.protein_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
-              <div className="bg-slate-800 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.protein / targets.protein_grams) * 100)}%` }} />
+              <div className="bg-slate-800 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.protein / (targets.protein_grams || 1)) * 100)}%` }} />
             </div>
           </div>
 
@@ -1667,7 +1588,7 @@ Return ONLY a JSON object:
             <span className="text-[10px] font-bold uppercase text-slate-500 block">Carbs</span>
             <span className="text-lg font-bold text-slate-900">{totals.carbs.toFixed(1)} / {targets.carbs_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
-              <div className="bg-slate-700 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.carbs / targets.carbs_grams) * 100)}%` }} />
+              <div className="bg-slate-700 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.carbs / (targets.carbs_grams || 1)) * 100)}%` }} />
             </div>
           </div>
 
@@ -1675,7 +1596,7 @@ Return ONLY a JSON object:
             <span className="text-[10px] font-bold uppercase text-slate-500 block">Fat</span>
             <span className="text-lg font-bold text-slate-900">{totals.fat.toFixed(1)} / {targets.fat_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
-              <div className="bg-amber-600 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.fat / targets.fat_grams) * 100)}%` }} />
+              <div className="bg-amber-600 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.fat / (targets.fat_grams || 1)) * 100)}%` }} />
             </div>
           </div>
 
@@ -1683,7 +1604,7 @@ Return ONLY a JSON object:
             <span className="text-[10px] font-bold uppercase text-slate-500 block">Fiber</span>
             <span className="text-lg font-bold text-slate-900">{totals.fiber.toFixed(1)} / {targets.fiber_grams}g</span>
             <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
-              <div className="bg-teal-600 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.fiber / targets.fiber_grams) * 100)}%` }} />
+              <div className="bg-teal-600 h-full transition-all duration-300" style={{ width: `${Math.min(100, (totals.fiber / (targets.fiber_grams || 1)) * 100)}%` }} />
             </div>
           </div>
         </div>
