@@ -2,9 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 
 const PRIMARY_FOCUS_OPTIONS = [
+  'Caloric Deficit & Fat Loss Protocol',
+  'Hypertrophy & Controlled Surplus Protocol',
+  'Body Recomposition & Macro Precision',
   '16-Hour Conscious Focus & Peak Productivity',
-  'Strict Habit Execution & Sleep Discipline',
-  'Caloric Deficit & Weight Loss Protocol',
+  'Strict Habit Execution & Circadian Sleep Discipline',
   'Career & Tech Skill Mastery (AI & Coding)',
 ];
 
@@ -18,7 +20,7 @@ const EQUIPMENT_OPTIONS = [
 const MEAL_PATTERN_OPTIONS = [
   '3 Square Meals (Standard)',
   'Intermittent Fasting (16:8 Window)',
-  '4-5 High-Protein Frequent Meals',
+  '4-5 High-Protein Frequent Meals (Hypertrophy)',
   '2 Meals + 1 Post-Workout Shake',
 ];
 
@@ -50,6 +52,10 @@ export function ProfileTab({
   const [dob, setDob] = useState<string>('');
   const [heightCm, setHeightCm] = useState<string>('175');
   const [coachingPersona, setCoachingPersona] = useState<string>('Stoic / No-Excuses');
+
+  // Transformation Trajectory
+  const [currentWeightKg, setCurrentWeightKg] = useState<string>('75');
+  const [targetWeightKg, setTargetWeightKg] = useState<string>('70');
 
   // Multi-Select Primary Focus State
   const [selectedFocuses, setSelectedFocuses] = useState<string[]>([]);
@@ -101,6 +107,9 @@ export function ProfileTab({
       setDob(data.dob || '');
       setHeightCm(String(data.height_cm || '175'));
       setCoachingPersona(data.ai_coaching_persona || 'Stoic / No-Excuses');
+
+      if (data.current_weight_kg) setCurrentWeightKg(String(data.current_weight_kg));
+      if (data.target_weight_kg) setTargetWeightKg(String(data.target_weight_kg));
 
       if (data.primary_focus) {
         if (data.primary_focus === 'All of the above') {
@@ -165,6 +174,8 @@ export function ProfileTab({
       display_name: displayName.trim(),
       dob: dob || null,
       height_cm: parseFloat(heightCm) || null,
+      current_weight_kg: parseFloat(currentWeightKg) || null,
+      target_weight_kg: parseFloat(targetWeightKg) || null,
       ai_coaching_persona: coachingPersona,
       primary_focus: primaryFocusFormatted,
       target_wake_time: targetWakeTime,
@@ -187,7 +198,6 @@ export function ProfileTab({
 
     let { error } = await supabase.from('profiles').upsert(payload, { onConflict: 'id' });
 
-    // Schema fallback if optional columns are not yet migrated in Supabase
     if (error && error.code === 'PGRST204') {
       const fallbackPayload = {
         id: userId,
@@ -215,6 +225,10 @@ export function ProfileTab({
     }
   };
 
+  const currentW = parseFloat(currentWeightKg) || 75;
+  const targetW = parseFloat(targetWeightKg) || 70;
+  const phaseLabel = targetW > currentW ? '💪 Hypertrophy (Muscle Gain)' : targetW < currentW ? '🔥 Fat Loss (Caloric Deficit)' : '⚖️ Body Recomposition';
+
   return (
     <div className="space-y-4 sm:space-y-6">
       
@@ -240,7 +254,7 @@ export function ProfileTab({
 
       {savedStatus && (
         <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-900">
-          ✓ Baseline profile successfully updated! All AI coaches and trackers are now aligned.
+          ✓ Baseline profile successfully updated! All AI coaches, diet engines, and trackers are now aligned.
         </div>
       )}
 
@@ -254,10 +268,10 @@ export function ProfileTab({
       {isEditing ? (
         <form onSubmit={saveProfile} className="bg-white p-4 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-6">
           
-          {/* SECTION 1: IDENTITY & COACHING PERSONA */}
+          {/* SECTION 1: IDENTITY & TRANSFORMATION TRAJECTORY */}
           <div className="space-y-3">
             <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 border-b border-slate-100 pb-2">
-              1. Identity & AI Persona Style
+              1. Identity, Baseline Scale Metrics & Persona
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
@@ -268,7 +282,7 @@ export function ProfileTab({
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Vicky_Tenacity"
+                  placeholder="e.g. Subu"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
@@ -315,6 +329,46 @@ export function ProfileTab({
                   <option value="Data-Driven Scientist">📊 Data-Driven Scientist (Metrics & Precision)</option>
                   <option value="Supportive Coach">🌱 Supportive Coach (Empathetic & Solution-Oriented)</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Current Weight (kg) *
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  required
+                  value={currentWeightKg}
+                  onChange={(e) => setCurrentWeightKg(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Target Weight (kg) *
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  required
+                  value={targetWeightKg}
+                  onChange={(e) => setTargetWeightKg(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 outline-none focus:border-emerald-600 bg-white"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Primary Transformation Trajectory
+                </label>
+                <div className="p-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 flex items-center justify-between">
+                  <span>Current Phase:</span>
+                  <span className="text-emerald-800 uppercase">
+                    {phaseLabel}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -556,7 +610,7 @@ export function ProfileTab({
                 </label>
                 <textarea
                   rows={2}
-                  placeholder="e.g. 6-month intense self-mastery, peak fitness for 56km mountain trek, secure high-impact AI role."
+                  placeholder="e.g. 6-month intense self-mastery, peak fitness, secure high-impact AI engineering role."
                   value={careerGoal}
                   onChange={(e) => setCareerGoal(e.target.value)}
                   className="w-full p-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-900 outline-none focus:border-emerald-600 bg-white resize-y"
@@ -594,8 +648,8 @@ export function ProfileTab({
             </div>
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">DOB / Height</span>
-              <p className="text-xs sm:text-sm font-black text-slate-900 truncate">{dob || '—'} ({heightCm} cm)</p>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Height / Weight</span>
+              <p className="text-xs sm:text-sm font-black text-slate-900 truncate">{heightCm} cm • {currentWeightKg}kg</p>
             </div>
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
