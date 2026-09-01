@@ -88,12 +88,6 @@ interface StreakState {
   lastActiveDate: string;
 }
 
-interface DailyTokenUsage {
-  usedTokens: number;
-  dailyBudget: number;
-  lastCallTokens: number;
-}
-
 interface AiSynthesisResult {
   conditionStatus: 'Peak Condition' | 'Moderate Momentum' | 'Needs Realignment';
   readinessScore: number;
@@ -106,8 +100,6 @@ interface AiSynthesisResult {
   generated_at_time_str: string;
   generation_sec?: number;
 }
-
-const DAILY_TOKEN_BUDGET = 50000;
 
 const callGeminiWithRetry = async <T,>(
   apiCall: () => Promise<T>,
@@ -162,7 +154,13 @@ const getCurrentPhaseOfDay = () => {
   }
 };
 
-export function DashboardTab({ userId }: { userId: string }) {
+export function DashboardTab({ 
+  userId,
+  onNavigateTab,
+}: { 
+  userId: string;
+  onNavigateTab?: (tabId: string) => void;
+}) {
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
   const [aiPersona, setAiPersona] = useState<string>('Stoic / No-Excuses');
   
@@ -214,12 +212,6 @@ export function DashboardTab({ userId }: { userId: string }) {
     graceShields: 1,
     graceShieldActive: false,
     lastActiveDate: getLocalDateString(),
-  });
-
-  const [tokenUsage, setTokenUsage] = useState<DailyTokenUsage>({
-    usedTokens: 0,
-    dailyBudget: DAILY_TOKEN_BUDGET,
-    lastCallTokens: 0,
   });
 
   const [isGeneratingSynthesis, setIsGeneratingSynthesis] = useState<boolean>(false);
@@ -275,7 +267,6 @@ export function DashboardTab({ userId }: { userId: string }) {
     const handleSync = () => {
       calculateCrossPillarMetrics(selectedDate);
       fetchChallenges();
-      loadDailyTokenUsage();
     };
     window.addEventListener('focus', handleSync);
     return () => window.removeEventListener('focus', handleSync);
@@ -286,7 +277,6 @@ export function DashboardTab({ userId }: { userId: string }) {
     fetchChallenges();
     fetchLatestBodyMetrics();
     loadStreakData();
-    loadDailyTokenUsage();
     initCrossPillarEngine();
   }, [userId, selectedDate]);
 
@@ -333,29 +323,6 @@ export function DashboardTab({ userId }: { userId: string }) {
     };
   };
 
-  const loadDailyTokenUsage = () => {
-    const today = getLocalDateString();
-    const stored = localStorage.getItem(`zeno_tokens_${userId}_${today}`);
-    if (stored) {
-      try {
-        setTokenUsage(JSON.parse(stored));
-      } catch (e) {}
-    }
-  };
-
-  const updateTokenStorage = (tokensAdded: number) => {
-    const today = getLocalDateString();
-    setTokenUsage((prev) => {
-      const updated: DailyTokenUsage = {
-        usedTokens: prev.usedTokens + tokensAdded,
-        dailyBudget: DAILY_TOKEN_BUDGET,
-        lastCallTokens: tokensAdded,
-      };
-      localStorage.setItem(`zeno_tokens_${userId}_${today}`, JSON.stringify(updated));
-      return updated;
-    });
-  };
-
   const fetchUserProfileAndPersona = async () => {
     const { data } = await supabase
       .from('profiles')
@@ -394,6 +361,9 @@ export function DashboardTab({ userId }: { userId: string }) {
         const tw = parseFloat(String(data.target_weight_kg));
         setUserTargetWeightKg(tw);
         if (!targetWeightInput) setTargetWeightInput(String(tw));
+        if (tw > (w || userWeightKg)) setTransformationPhase('muscle_gain');
+        else if (tw < (w || userWeightKg)) setTransformationPhase('fat_loss');
+        else setTransformationPhase('recomposition');
       }
     }
   };
@@ -643,7 +613,7 @@ AUDIT CONTEXT:
 - Target Date: ${selectedDate} (${isToday ? 'LIVE CURRENT DAY' : 'HISTORICAL ARCHIVE DATE'})
 - System Time: ${currentTimeStr} (${getUserTimezone()}) | Current Phase: ${currentPhase.name}
 - Active Sprint: "${activeChallenge?.title || 'Daily Protocol'}" (Day ${sprintDaysElapsed} of ${activeChallenge?.duration_days || 30})
-- Trajectory: ${transformationPhase === 'muscle_gain' ? 'HYPERTROPHY & SURPLUS' : transformationPhase === 'recomposition' ? 'RECOMPOSITION' : 'CALORIC DEFICIT'}
+- Trajectory: ${transformationPhase === 'muscle_gain' ? 'HYPERTROPHY SURPLUS' : transformationPhase === 'recomposition' ? 'RECOMPOSITION' : 'CALORIC DEFICIT'}
 
 TELEMETRY & COMPARATIVE DATA:
 1. Fuel: ${metrics.caloriesConsumed} / ${metrics.caloriesTarget} kcal (${calDelta > 0 ? `-${calDelta} kcal left` : `+${Math.abs(calDelta)} kcal surplus`}) | Protein: ${metrics.proteinConsumed}g / ${metrics.proteinTarget}g | 7d Avg: ${metrics.sevenDayAvgCalories} kcal, ${metrics.sevenDayAvgProtein}g P.
@@ -674,9 +644,6 @@ Return ONLY JSON:
           contents: prompt,
         })
       );
-
-      const totalTokens = response?.usageMetadata?.totalTokenCount || 380;
-      updateTokenStorage(totalTokens);
 
       const elapsedSec = parseFloat(((Date.now() - startTime) / 1000).toFixed(1));
       let cleanText = response.text || '';
@@ -878,7 +845,7 @@ Return ONLY JSON:
 
     if (hour < 12) {
       return {
-        title: 'Morning Launch',
+        title: 'Morning Launch Protocol',
         action: `Hydrate with 500ml water and anchor your morning with 30g+ bioavailable protein.`,
         icon: '🌅'
       };
@@ -886,7 +853,7 @@ Return ONLY JSON:
       if (pRemaining > 45) {
         return {
           title: 'Midday Protein Anchor',
-          action: `${pRemaining.toFixed(0)}g protein remaining today. Add eggs, paneer, or whey to your afternoon intake.`,
+          action: `${pRemaining.toFixed(0)}g protein remaining today. Add clean protein (eggs, paneer, or whey) to your afternoon intake.`,
           icon: '🥗'
         };
       }
@@ -898,20 +865,20 @@ Return ONLY JSON:
     } else if (hour < 21) {
       if (!pillarMetrics.isRestDay && pillarMetrics.workoutsCompleted === 0) {
         return {
-          title: 'Evening Training',
+          title: 'Evening Physical Forge',
           action: 'Complete your planned physical workout set or log active recovery.',
           icon: '🏋️'
         };
       }
       return {
-        title: 'Dinner & Recovery',
+        title: 'Dinner & Recovery Fuel',
         action: 'Hit final macro target and begin digital wind-down.',
         icon: '🥗'
       };
     } else {
       return {
-        title: 'Night Recovery',
-        action: 'Power down screens, record reflection note, and aim for 7.5h sleep.',
+        title: 'Night Recovery Protocol',
+        action: 'Power down screens, record reflection note, and aim for 7.5h restorative sleep.',
         icon: '🛌'
       };
     }
@@ -935,26 +902,23 @@ Return ONLY JSON:
     <div className="space-y-3 sm:space-y-4 max-w-2xl mx-auto pb-6">
       
       {/* ========================================================================= */}
-      {/* 1. CLEAN COMPACT COMMAND BAR (MOBILE OPTIMIZED & NO TRUNCATION)           */}
+      {/* 1. CLEAN COMPACT COMMAND BAR (MOBILE OPTIMIZED & ZERO CLUTTER)            */}
       {/* ========================================================================= */}
       <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
         
-        {/* Top Header Row */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Top Header Row: Score + Phase + Quick Badges */}
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-12 h-12 bg-emerald-600 text-white rounded-2xl flex items-center justify-center font-black text-lg shrink-0 shadow-xs">
               {pillarMetrics.momentumScore}%
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-extrabold text-slate-900 leading-tight">
+              <h1 className="text-sm font-black text-slate-900 leading-tight truncate">
                 Executive Momentum
               </h1>
               <div className="flex items-center gap-1.5 mt-0.5">
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${currentPhase.color}`}>
                   {currentPhase.icon} {currentPhase.name}
-                </span>
-                <span className="text-[10px] font-medium text-slate-400">
-                  • ⚡ {tokenUsage.usedTokens}/{tokenUsage.dailyBudget.toLocaleString()} tokens
                 </span>
               </div>
             </div>
@@ -980,17 +944,21 @@ Return ONLY JSON:
               className="px-2.5 py-1 bg-slate-900 hover:bg-black text-white text-xs font-bold rounded-xl flex items-center gap-1 shadow-2xs cursor-pointer transition-all"
             >
               <span>⚡</span>
-              <span>Lag Radar</span>
+              <span>Radar</span>
             </button>
           </div>
         </div>
 
-        {/* Trajectory Banner (Full Width - No Ellipsis) */}
+        {/* Trajectory Banner (Full Width - Correct Deficit / Surplus Math) */}
         <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs font-bold text-slate-800">
           <span className="text-slate-500 font-semibold uppercase text-[10px] tracking-wider">
-            {transformationPhase === 'muscle_gain' ? '💪 Hypertrophy Surplus' : transformationPhase === 'recomposition' ? '⚖️ Body Recomposition' : '🔥 Fat Loss Deficit'}
+            {userTargetWeightKg > userWeightKg 
+              ? '💪 Hypertrophy Surplus' 
+              : userTargetWeightKg < userWeightKg 
+              ? '🔥 Caloric Deficit Protocol' 
+              : '⚖️ Body Recomposition'}
           </span>
-          <span className="text-emerald-800 font-extrabold">
+          <span className="text-emerald-800 font-black">
             {userWeightKg}kg → {userTargetWeightKg}kg
           </span>
         </div>
@@ -1049,24 +1017,24 @@ Return ONLY JSON:
       {/* ========================================================================= */}
       {/* 2. TACTICAL DIRECTIVE (SLIMLINE NATIVE CARD)                               */}
       {/* ========================================================================= */}
-      <div className="bg-linear-to-br from-slate-900 via-slate-800 to-teal-950 p-4 rounded-2xl text-white shadow-xs space-y-2.5 border border-slate-700/50">
-        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-          <span className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+      <div className="bg-linear-to-br from-slate-900 via-slate-800 to-teal-950 p-3.5 sm:p-4 rounded-2xl text-white shadow-xs space-y-2 border border-slate-700/50">
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+          <span className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5 truncate">
             <span>{nextMove.icon}</span>
             <span className="truncate">{nextMove.title}</span>
           </span>
-          <span className="text-[10px] font-bold text-slate-300 bg-white/10 px-2.5 py-0.5 rounded-md">
+          <span className="text-[10px] font-bold text-slate-300 bg-white/10 px-2 py-0.5 rounded shrink-0">
             🕒 {formatTo12Hour(getLocalTimeString())}
           </span>
         </div>
 
-        <p className="text-xs font-semibold text-slate-100 leading-relaxed">
+        <p className="text-xs font-semibold text-slate-100 leading-snug">
           {nextMove.action}
         </p>
 
         <div className="flex items-center justify-between pt-1 border-t border-white/10 text-[11px] text-slate-300 font-medium">
           <span>📱 Screen: <strong className="text-white">{pillarMetrics.screenTimeLogged}h</strong> (Prior: {pillarMetrics.yesterdayScreenHours}h)</span>
-          <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
             pillarMetrics.screenTimeLogged <= 3.5 ? 'bg-emerald-900/60 text-emerald-200 border border-emerald-700' : 'bg-amber-900/60 text-amber-200 border border-amber-700'
           }`}>
             {pillarMetrics.screenTimeLogged <= 3.5 ? '✓ Under Control' : '⚠️ Elevated'}
@@ -1075,21 +1043,24 @@ Return ONLY JSON:
       </div>
 
       {/* ========================================================================= */}
-      {/* 3. 3-PILLAR GLANCEABLE TILES (UNCLUSTERED HIERARCHY)                      */}
+      {/* 3. 3-PILLAR GLANCEABLE TILES (CLEAN UNCLUSTERED HIERARCHY)                */}
       {/* ========================================================================= */}
-      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+      <div className="grid grid-cols-3 gap-2">
         {/* FUEL */}
-        <div className="p-3 bg-white border border-slate-200 rounded-2xl space-y-1.5 shadow-2xs flex flex-col justify-between">
+        <div 
+          onClick={() => onNavigateTab && onNavigateTab('fuel')}
+          className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-2xl space-y-1 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-emerald-400 transition-all"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-emerald-800">🥗 Fuel</span>
-            <span className="text-xs font-black text-slate-900">{pillarMetrics.dietScore}%</span>
+            <span className="text-[10px] font-bold text-emerald-800 uppercase">🥗 Fuel</span>
+            <span className="text-[11px] font-black text-slate-900">{pillarMetrics.dietScore}%</span>
           </div>
           
           <div>
-            <div className="text-base font-black text-slate-900 leading-none">
+            <div className="text-sm sm:text-base font-black text-slate-900 leading-none">
               {pillarMetrics.caloriesConsumed}
             </div>
-            <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+            <div className="text-[9px] text-slate-400 font-medium mt-0.5">
               of {pillarMetrics.caloriesTarget} kcal
             </div>
           </div>
@@ -1098,23 +1069,26 @@ Return ONLY JSON:
             <div className="bg-emerald-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.dietScore}%` }} />
           </div>
 
-          <div className="text-[10px] font-bold text-slate-600 pt-0.5 border-t border-slate-100">
+          <div className="text-[9px] font-bold text-slate-600 pt-0.5 border-t border-slate-100 truncate">
             {pillarMetrics.proteinConsumed}g / {pillarMetrics.proteinTarget}g P
           </div>
         </div>
 
         {/* BODY */}
-        <div className="p-3 bg-white border border-slate-200 rounded-2xl space-y-1.5 shadow-2xs flex flex-col justify-between">
+        <div 
+          onClick={() => onNavigateTab && onNavigateTab('body')}
+          className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-2xl space-y-1 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-amber-400 transition-all"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-amber-800">🏋️ Body</span>
-            <span className="text-xs font-black text-slate-900">{pillarMetrics.workoutScore}%</span>
+            <span className="text-[10px] font-bold text-amber-800 uppercase">🏋️ Body</span>
+            <span className="text-[11px] font-black text-slate-900">{pillarMetrics.workoutScore}%</span>
           </div>
 
           <div>
-            <div className="text-base font-black text-slate-900 leading-none">
+            <div className="text-sm sm:text-base font-black text-slate-900 leading-none">
               {pillarMetrics.isRestDay ? 'Rest' : pillarMetrics.caloriesBurned}
             </div>
-            <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+            <div className="text-[9px] text-slate-400 font-medium mt-0.5">
               {pillarMetrics.isRestDay ? 'Recovery Day' : `of ${pillarMetrics.burnTarget} kcal`}
             </div>
           </div>
@@ -1123,23 +1097,26 @@ Return ONLY JSON:
             <div className="bg-amber-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.workoutScore}%` }} />
           </div>
 
-          <div className="text-[10px] font-bold text-slate-600 pt-0.5 border-t border-slate-100">
-            {pillarMetrics.isRestDay ? '100% Protocol' : `${pillarMetrics.workoutsCompleted} Sessions`}
+          <div className="text-[9px] font-bold text-slate-600 pt-0.5 border-t border-slate-100 truncate">
+            {pillarMetrics.isRestDay ? '100% Rest Protocol' : `${pillarMetrics.workoutsCompleted} Sessions`}
           </div>
         </div>
 
         {/* MIND */}
-        <div className="p-3 bg-white border border-slate-200 rounded-2xl space-y-1.5 shadow-2xs flex flex-col justify-between">
+        <div 
+          onClick={() => onNavigateTab && onNavigateTab('mind')}
+          className="p-2.5 sm:p-3 bg-white border border-slate-200 rounded-2xl space-y-1 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-indigo-400 transition-all"
+        >
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-indigo-800">⚡ Mind</span>
-            <span className="text-xs font-black text-slate-900">{pillarMetrics.habitScore}%</span>
+            <span className="text-[10px] font-bold text-indigo-800 uppercase">⚡ Mind</span>
+            <span className="text-[11px] font-black text-slate-900">{pillarMetrics.habitScore}%</span>
           </div>
 
           <div>
-            <div className="text-base font-black text-slate-900 leading-none">
+            <div className="text-sm sm:text-base font-black text-slate-900 leading-none">
               {(pillarMetrics.totalFocusMins / 60).toFixed(1)}h
             </div>
-            <div className="text-[10px] text-slate-400 font-semibold mt-0.5">
+            <div className="text-[9px] text-slate-400 font-medium mt-0.5">
               of 8.0h focus
             </div>
           </div>
@@ -1148,7 +1125,7 @@ Return ONLY JSON:
             <div className="bg-indigo-600 h-full rounded-full transition-all" style={{ width: `${pillarMetrics.habitScore}%` }} />
           </div>
 
-          <div className="text-[10px] font-bold text-slate-600 pt-0.5 border-t border-slate-100">
+          <div className="text-[9px] font-bold text-slate-600 pt-0.5 border-t border-slate-100 truncate">
             {pillarMetrics.habitsCompleted}/{pillarMetrics.totalHabits} Habits Done
           </div>
         </div>
@@ -1158,7 +1135,7 @@ Return ONLY JSON:
       {/* 4. EXECUTIVE AI PERFORMANCE DEBRIEF                                       */}
       {/* ========================================================================= */}
       <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
           <div>
             <div className="flex items-center gap-1.5">
               <h2 className="text-xs sm:text-sm font-extrabold text-slate-900">Executive AI Debrief</h2>
