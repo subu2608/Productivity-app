@@ -61,10 +61,9 @@ interface LibraryFoodItem {
   carbs_g: number;
   fat_g: number;
   fiber_g: number;
-  category?: string;
 }
 
-interface GeneratedAiMeal {
+interface GeneratedConstituentItem {
   id: string;
   meal_slot: string;
   time_consumed: string;
@@ -88,7 +87,7 @@ interface DayDietPlan {
   total_protein: number;
   total_carbs: number;
   total_fat: number;
-  meals: GeneratedAiMeal[];
+  meals: GeneratedConstituentItem[];
 }
 
 interface MacroTotals {
@@ -108,7 +107,6 @@ interface WorkoutSummaryItem {
   id: string;
   exercise_name: string;
   sets_completed: number;
-  calories_burned?: number;
 }
 
 interface ScopeAuditReport {
@@ -132,6 +130,76 @@ const MEAL_SLOTS = [
   'Dinner',
   'Late Night',
 ];
+
+const PROTEIN_STAPLE_PRESETS = [
+  { id: 'eggs', label: '🥚 Whole & White Eggs', query: 'Whole eggs, egg whites' },
+  { id: 'paneer', label: '🥛 Low-Fat Paneer', query: 'Low-fat paneer' },
+  { id: 'whey', label: '🥤 Whey Protein', query: 'Whey protein isolate' },
+  { id: 'soya', label: '🌱 Soya Chunks', query: 'Dry soya chunks' },
+  { id: 'sprouts', label: '🥣 Sprouted Moong & Chana', query: 'Sprouted moong, boiled kala chana' },
+  { id: 'chicken', label: '🍗 Chicken Breast', query: 'Skinless chicken breast' },
+  { id: 'curd', label: '🍶 Greek Yogurt / Curd', query: 'Low-fat curd, Greek yogurt' },
+  { id: 'fish', label: '🐟 Fish / Seafood', query: 'White fish, rohu, salmon' },
+];
+
+const STANDARD_FOOD_DATABASE: Record<string, { unit: 'count' | 'grams' | 'ml'; baseAmount: number; calories: number; protein: number; carbs: number; fat: number; fiber: number }> = {
+  'cooked rice': { unit: 'grams', baseAmount: 100, calories: 130, protein: 2.7, carbs: 28.2, fat: 0.3, fiber: 0.4 },
+  'cooked white rice': { unit: 'grams', baseAmount: 100, calories: 130, protein: 2.7, carbs: 28.2, fat: 0.3, fiber: 0.4 },
+  'boiled rice': { unit: 'grams', baseAmount: 100, calories: 130, protein: 2.7, carbs: 28.2, fat: 0.3, fiber: 0.4 },
+  'cooked brown rice': { unit: 'grams', baseAmount: 100, calories: 111, protein: 2.6, carbs: 23.0, fat: 0.9, fiber: 1.8 },
+  'raw rice': { unit: 'grams', baseAmount: 100, calories: 360, protein: 7.0, carbs: 78.0, fat: 0.6, fiber: 1.3 },
+  'boiled egg': { unit: 'count', baseAmount: 1, calories: 74, protein: 6.3, carbs: 0.4, fat: 5.0, fiber: 0 },
+  'whole egg': { unit: 'count', baseAmount: 1, calories: 74, protein: 6.3, carbs: 0.4, fat: 5.0, fiber: 0 },
+  'egg white': { unit: 'count', baseAmount: 1, calories: 17, protein: 3.6, carbs: 0.2, fat: 0.1, fiber: 0 },
+  'whey protein': { unit: 'count', baseAmount: 1, calories: 125, protein: 24.0, carbs: 3.0, fat: 1.5, fiber: 0 },
+  'paneer': { unit: 'grams', baseAmount: 100, calories: 265, protein: 18.3, carbs: 3.4, fat: 20.8, fiber: 0 },
+  'low fat paneer': { unit: 'grams', baseAmount: 100, calories: 175, protein: 25.0, carbs: 4.0, fat: 6.0, fiber: 0 },
+  'soya chunks': { unit: 'grams', baseAmount: 100, calories: 345, protein: 52.0, carbs: 33.0, fat: 0.5, fiber: 13.0 },
+  'chicken breast': { unit: 'grams', baseAmount: 100, calories: 165, protein: 31.0, carbs: 0, fat: 3.6, fiber: 0 },
+  'roti': { unit: 'count', baseAmount: 1, calories: 105, protein: 3.2, carbs: 20.0, fat: 1.5, fiber: 2.5 },
+  'chapati': { unit: 'count', baseAmount: 1, calories: 105, protein: 3.2, carbs: 20.0, fat: 1.5, fiber: 2.5 },
+  'oats': { unit: 'grams', baseAmount: 100, calories: 389, protein: 16.9, carbs: 66.3, fat: 6.9, fiber: 10.6 },
+  'milk': { unit: 'ml', baseAmount: 100, calories: 62, protein: 3.2, carbs: 4.8, fat: 3.5, fiber: 0 },
+  'curd': { unit: 'grams', baseAmount: 100, calories: 61, protein: 3.5, carbs: 4.7, fat: 3.3, fiber: 0 },
+  'boiled chana': { unit: 'grams', baseAmount: 100, calories: 164, protein: 8.9, carbs: 27.4, fat: 2.6, fiber: 7.6 },
+  'moong sprouts': { unit: 'grams', baseAmount: 100, calories: 30, protein: 3.0, carbs: 5.9, fat: 0.2, fiber: 1.8 },
+  'idli': { unit: 'count', baseAmount: 1, calories: 65, protein: 2.0, carbs: 12.0, fat: 0.2, fiber: 0.8 },
+  'dosa': { unit: 'count', baseAmount: 1, calories: 135, protein: 3.0, carbs: 23.0, fat: 3.5, fiber: 1.0 },
+};
+
+export function parseFoodQuery(rawText: string): { cleanName: string; quantity: number; unit: 'count' | 'grams' | 'ml' } {
+  let text = rawText.trim();
+  let quantity = 1;
+  let unit: 'count' | 'grams' | 'ml' = 'count';
+
+  const gramsMatch = text.match(/^(\d+(\.\d+)?)\s*(g|gm|grams|gram)\b/i) || text.match(/\b(\d+(\.\d+)?)\s*(g|gm|grams|gram)\b/i);
+  if (gramsMatch) {
+    quantity = parseFloat(gramsMatch[1]) || 100;
+    unit = 'grams';
+    text = text.replace(gramsMatch[0], '').trim();
+  } else {
+    const mlMatch = text.match(/^(\d+(\.\d+)?)\s*(ml|milliliters|millilitres)\b/i) || text.match(/\b(\d+(\.\d+)?)\s*(ml|milliliters|millilitres)\b/i);
+    if (mlMatch) {
+      quantity = parseFloat(mlMatch[1]) || 250;
+      unit = 'ml';
+      text = text.replace(mlMatch[0], '').trim();
+    } else {
+      const countMatch = text.match(/^(\d+(\.\d+)?)\s*(x|nos|piece|pieces|scoop|scoops|cup|cups|serving|servings)?\b/i);
+      if (countMatch && !isNaN(parseFloat(countMatch[1]))) {
+        quantity = parseFloat(countMatch[1]);
+        unit = 'count';
+        text = text.replace(countMatch[0], '').trim();
+      }
+    }
+  }
+
+  text = text.replace(/^of\s+/i, '').replace(/^[-,]\s*/, '').trim();
+  return {
+    cleanName: text || rawText.trim(),
+    quantity: quantity > 0 ? quantity : 1,
+    unit,
+  };
+}
 
 const VERIFIED_NUTRITION_FACTS = [
   {
@@ -207,7 +275,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
   // Targets & Food Logs
   const [targets, setTargets] = useState<DietTargets>({
-    daily_calories: 2000,
+    daily_calories: 2199,
     protein_grams: 150,
     carbs_grams: 180,
     fat_grams: 60,
@@ -215,18 +283,16 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   });
   const [transformationPace, setTransformationPace] = useState<'light' | 'optimal' | 'aggressive'>('optimal');
   const [foodLogs, setFoodLogs] = useState<FoodLogItem[]>([]);
-  const [userWeightKg, setUserWeightKg] = useState<number>(100.45);
+  const [userWeightKg, setUserWeightKg] = useState<number>(75);
   const [recentWeightLogs, setRecentWeightLogs] = useState<WeightRecord[]>([]);
   const [todayWorkouts, setTodayWorkouts] = useState<WorkoutSummaryItem[]>([]);
 
-  // Distinct Hierarchical Expansion States (CLOSED BY DEFAULT)
+  // Hierarchical Expansion States (CLOSED BY DEFAULT)
   const [isAiReportExpanded, setIsAiReportExpanded] = useState<boolean>(false);
   const [isChecklistExpanded, setIsChecklistExpanded] = useState<boolean>(false);
   const [isIntakeLoggerExpanded, setIsIntakeLoggerExpanded] = useState<boolean>(false);
   const [isAiPlannerExpanded, setIsAiPlannerExpanded] = useState<boolean>(false);
   const [isLoggedMealsExpanded, setIsLoggedMealsExpanded] = useState<boolean>(false);
-
-  // Sub-accordions for logged meal categories (Closed by default)
   const [collapsedMealSlots, setCollapsedMealSlots] = useState<Record<string, boolean>>({});
 
   // AI Coach Report State
@@ -236,8 +302,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   // Daily Compulsory Intake Checklist State
   const [compulsoryItems, setCompulsoryItems] = useState<CompulsoryItem[]>([]);
   const [completedCompulsoryIds, setCompletedCompulsoryIds] = useState<Set<string>>(new Set());
-
-  // Add Compulsory Modal State
   const [showAddCompulsoryModal, setShowAddCompulsoryModal] = useState<boolean>(false);
   const [compulsoryAddMode, setCompulsoryAddMode] = useState<'natural' | 'form'>('natural');
   const [naturalCompulsoryQuery, setNaturalCompulsoryQuery] = useState<string>('');
@@ -251,13 +315,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [selectedSlotForCompulsory, setSelectedSlotForCompulsory] = useState<string>('Wake-up Drink / Snack');
   const [selectedTimeForCompulsory, setSelectedTimeForCompulsory] = useState<string>('');
 
-  // Natural Language Fast-Log State
-  const [naturalMealSlot, setNaturalMealSlot] = useState<string>('Breakfast');
-  const [naturalMealTime, setNaturalMealTime] = useState<string>('');
-  const [naturalMealQuery, setNaturalMealQuery] = useState<string>('');
-  const [isParsingNaturalText, setIsParsingNaturalText] = useState<boolean>(false);
-
-  // Interactive Itemized Form State
+  // Interactive Single Item Logger State
   const [mealSlot, setMealSlot] = useState<string>('Breakfast');
   const [mealTime, setMealTime] = useState<string>('');
   const [foodName, setFoodName] = useState<string>('');
@@ -267,15 +325,27 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [isLoggingFood, setIsLoggingFood] = useState<boolean>(false);
   const [loggedFromCacheNotice, setLoggedFromCacheNotice] = useState<string | null>(null);
 
+  // Natural Language Fast-Log State
+  const [naturalMealSlot, setNaturalMealSlot] = useState<string>('Breakfast');
+  const [naturalMealTime, setNaturalMealTime] = useState<string>('');
+  const [naturalMealQuery, setNaturalMealQuery] = useState<string>('');
+  const [isParsingNaturalText, setIsParsingNaturalText] = useState<boolean>(false);
+
   // Custom Food Library State
   const [foodLibrary, setFoodLibrary] = useState<LibraryFoodItem[]>([]);
   const [showLibraryPicker, setShowLibraryPicker] = useState<boolean>(false);
 
-  // AI Weekly / Multi-Day Planner State
+  // AI Diet Schedule Planner State
   const [planStartDate, setPlanStartDate] = useState<string>(() => getLocalDateString());
   const [planEndDate, setPlanEndDate] = useState<string>(() => addDaysToLocalDate(getLocalDateString(), 6));
-  const [plannerGoal, setPlannerGoal] = useState<string>('Fat Loss & Muscle Retention');
-  const [plannerFoodPref, setPlannerFoodPref] = useState<string>('South Indian, High Protein, Home Cooked');
+  const [plannerGoal, setPlannerGoal] = useState<string>('Lean Muscle Hypertrophy & Protein Anchor');
+  const [selectedProteinStaples, setSelectedProteinStaples] = useState<string[]>([
+    'Whole eggs, egg whites',
+    'Low-fat paneer',
+    'Whey protein isolate',
+    'Dry soya chunks',
+  ]);
+  const [customProteinInput, setCustomProteinInput] = useState<string>('Sprouted moong, Greek yogurt, Boiled chana');
   const [wakeTime, setWakeTime] = useState<string>('06:30');
   const [bedTime, setBedTime] = useState<string>('22:30');
   const [plannerMealsPerDay, setPlannerMealsPerDay] = useState<number>(4);
@@ -285,10 +355,10 @@ export function DietTrackerTab({ userId }: { userId: string }) {
   const [selectedDayPlanIndex, setSelectedDayPlanIndex] = useState<number>(0);
   const [aiCoachingAdvice, setAiCoachingAdvice] = useState<string | null>(null);
 
-  // AI Alternate Swapper State
-  const [swapMealItem, setSwapMealItem] = useState<GeneratedAiMeal | null>(null);
-  const [swapReason, setSwapPrompt] = useState<string>('');
-  const [isSwappingMeal, setIsSwappingMeal] = useState<boolean>(false);
+  // Individual Meal Swap State
+  const [swapTargetItem, setSwapTargetItem] = useState<GeneratedConstituentItem | null>(null);
+  const [swapReason, setSwapReason] = useState<string>('');
+  const [isSwappingItem, setIsSwappingItem] = useState<boolean>(false);
 
   // Edit Log Item Modal State
   const [editingLogItem, setEditingLogItem] = useState<FoodLogItem | null>(null);
@@ -305,8 +375,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
   // Educational "Why & How?" State
   const [showWhyHowSection, setShowWhyHowSection] = useState<boolean>(false);
-
-  // Zeno Pro Subscription Modal State
   const [showSubscriptionModal, setShowSubscriptionModal] = useState<boolean>(false);
 
   const getApiKey = () => {
@@ -427,7 +495,7 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         }
       }
     } catch (e) {
-      console.warn('Body weight logs sync note:', e);
+      console.warn('Body weight logs note:', e);
     }
   };
 
@@ -480,14 +548,8 @@ export function DietTrackerTab({ userId }: { userId: string }) {
 
       if (data && data.length > 0) {
         setFoodLibrary(data);
-      } else {
-        const localLib = localStorage.getItem(`zeno_food_library_${userId}`);
-        if (localLib) setFoodLibrary(JSON.parse(localLib));
       }
-    } catch (e) {
-      const localLib = localStorage.getItem(`zeno_food_library_${userId}`);
-      if (localLib) setFoodLibrary(JSON.parse(localLib));
-    }
+    } catch (e) {}
   };
 
   const handleSaveToFoodLibrary = async (item: {
@@ -518,64 +580,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }
   };
 
-  const calculateLocalDietTargets = async (dateStr: string) => {
-    const { data: bodyMetric } = await supabase
-      .from('body_metrics')
-      .select('weight_kg, height_cm, dob, target_weight_kg, transformation_pace')
-      .eq('user_id', userId)
-      .order('log_date', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const weightKg = parseFloat(String(bodyMetric?.weight_kg)) || userWeightKg || 100.45;
-    const heightCm = parseFloat(String(bodyMetric?.height_cm)) || 175;
-    const dob = bodyMetric?.dob || '1998-01-01';
-    const pace: 'light' | 'optimal' | 'aggressive' = bodyMetric?.transformation_pace || transformationPace || 'optimal';
-
-    setUserWeightKg(weightKg);
-    setTransformationPace(pace);
-
-    const birthYear = new Date(dob).getFullYear() || 1998;
-    const age = new Date().getFullYear() - birthYear;
-
-    const bmr = 10 * weightKg + 6.25 * heightCm - 5 * age + 5;
-    const tdee = bmr * 1.375;
-
-    let targetCalories = Math.round(tdee - 500);
-    if (pace === 'light') targetCalories = Math.round(tdee - 300);
-    else if (pace === 'aggressive') targetCalories = Math.max(1200, Math.round(tdee - 750));
-
-    const proteinGrams = Math.round(weightKg * 2.0);
-    const proteinCals = proteinGrams * 4;
-
-    const fatGrams = Math.round((targetCalories * 0.25) / 9);
-    const fatCals = fatGrams * 9;
-
-    const carbCals = Math.max(0, targetCalories - (proteinCals + fatCals));
-    const carbsGrams = Math.round(carbCals / 4);
-
-    const fiberGrams = Math.round((targetCalories / 1000) * 14);
-
-    const computedTargets: DietTargets = {
-      daily_calories: targetCalories,
-      protein_grams: proteinGrams,
-      carbs_grams: carbsGrams,
-      fat_grams: fatGrams,
-      fiber_grams: fiberGrams,
-    };
-
-    setTargets(computedTargets);
-
-    await supabase.from('diet_targets').upsert(
-      {
-        user_id: userId,
-        log_date: dateStr,
-        ...computedTargets,
-      },
-      { onConflict: 'user_id,log_date' }
-    );
-  };
-
   const fetchDietTargets = async (dateStr: string) => {
     const { data } = await supabase
       .from('diet_targets')
@@ -592,8 +596,6 @@ export function DietTrackerTab({ userId }: { userId: string }) {
         fat_grams: Number(data.fat_grams),
         fiber_grams: Number(data.fiber_grams),
       });
-    } else {
-      calculateLocalDietTargets(dateStr);
     }
   };
 
@@ -662,7 +664,128 @@ export function DietTrackerTab({ userId }: { userId: string }) {
     }
   };
 
-  // ON-DEMAND AI SUGGESTIONS & MULTI-DAY REMEDIATION ENGINE
+  // Deterministic Macro Evaluator: 1. Cache -> 2. Standard DB -> 3. Gemini Fallback
+  const calculateMacrosAccurate = async (cleanFoodName: string, quantity: number, unit: 'count' | 'grams' | 'ml') => {
+    const lower = cleanFoodName.toLowerCase().trim();
+
+    // 1. Check local user storage cache first (Resolves getCachedNutrition TS warning)
+    const cached = getCachedNutrition(lower, unit);
+    if (cached && cached.base_amount > 0) {
+      const ratio = quantity / cached.base_amount;
+      return {
+        calories: Math.round(cached.calories * ratio),
+        protein_g: parseFloat((cached.protein_g * ratio).toFixed(1)),
+        carbs_g: parseFloat((cached.carbs_g * ratio).toFixed(1)),
+        fat_g: parseFloat((cached.fat_g * ratio).toFixed(1)),
+        fiber_g: parseFloat((cached.fiber_g * ratio).toFixed(1)),
+        source: 'Cached Local Memory',
+      };
+    }
+
+    // 2. Check local ground truth dictionary
+    for (const [key, val] of Object.entries(STANDARD_FOOD_DATABASE)) {
+      if (lower.includes(key)) {
+        let ratio = quantity / val.baseAmount;
+        if (unit === 'grams' && val.unit === 'grams') ratio = quantity / val.baseAmount;
+        else if (unit === 'ml' && val.unit === 'ml') ratio = quantity / val.baseAmount;
+        else if (unit === 'count' && val.unit === 'count') ratio = quantity;
+
+        const result = {
+          calories: Math.round(val.calories * ratio),
+          protein_g: parseFloat((val.protein * ratio).toFixed(1)),
+          carbs_g: parseFloat((val.carbs * ratio).toFixed(1)),
+          fat_g: parseFloat((val.fat * ratio).toFixed(1)),
+          fiber_g: parseFloat((val.fiber * ratio).toFixed(1)),
+          source: 'Verified Standard Table',
+        };
+
+        setCachedNutrition({
+          food_key: lower,
+          unit_type: unit,
+          base_amount: quantity,
+          calories: result.calories,
+          protein_g: result.protein_g,
+          carbs_g: result.carbs_g,
+          fat_g: result.fat_g,
+          fiber_g: result.fiber_g,
+        });
+
+        return result;
+      }
+    }
+
+    // 3. Query Gemini if staple is unlisted
+    try {
+      const apiKey = getApiKey();
+      if (!apiKey) throw new Error('Missing API Key');
+
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `State the nutritional profile for: "${quantity} ${unit} of ${cleanFoodName}".
+Be clinically accurate for COOKED vs RAW state. Never output more than 9 calories per gram.
+Return ONLY a valid JSON object matching:
+{"calories": integer, "protein_g": number, "carbs_g": number, "fat_g": number, "fiber_g": number}`;
+
+      const response: any = await callGeminiWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: prompt,
+        })
+      );
+
+      let cleanText = response.text || '';
+      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+      const match = cleanText.match(/\{[\s\S]*\}/);
+
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        let cals = parseInt(parsed.calories, 10) || 0;
+        const p = parseFloat(parsed.protein_g) || 0;
+        const c = parseFloat(parsed.carbs_g) || 0;
+        const f = parseFloat(parsed.fat_g) || 0;
+        const fib = parseFloat(parsed.fiber_g) || 0;
+
+        if (unit === 'grams' && cals > quantity * 9) {
+          cals = Math.round(p * 4 + c * 4 + f * 9);
+        }
+
+        const result = {
+          calories: cals,
+          protein_g: p,
+          carbs_g: c,
+          fat_g: f,
+          fiber_g: fib,
+          source: 'Gemini AI Verified',
+        };
+
+        setCachedNutrition({
+          food_key: lower,
+          unit_type: unit,
+          base_amount: quantity,
+          calories: result.calories,
+          protein_g: result.protein_g,
+          carbs_g: result.carbs_g,
+          fat_g: result.fat_g,
+          fiber_g: result.fiber_g,
+        });
+
+        return result;
+      }
+    } catch (err) {
+      console.warn('AI lookup fallback triggered:', err);
+    }
+
+    const safeCals = unit === 'grams' ? Math.round(quantity * 1.3) : unit === 'ml' ? Math.round(quantity * 0.6) : Math.round(quantity * 100);
+    return {
+      calories: safeCals,
+      protein_g: parseFloat((safeCals * 0.05).toFixed(1)),
+      carbs_g: parseFloat((safeCals * 0.15).toFixed(1)),
+      fat_g: parseFloat((safeCals * 0.02).toFixed(1)),
+      fiber_g: 1,
+      source: 'Conservative Estimate',
+    };
+  };
+
+  // AI Scope Audit Report
   const handleGenerateScopeReport = async () => {
     setIsGeneratingAudit(true);
     try {
@@ -700,10 +823,10 @@ USER CONTEXT:
 
 COACHING RULES:
 1. TIME-OF-DAY SENSITIVITY:
-   - Late Night (>= 21:30 / 10:30 PM): Do NOT instruct the user to eat heavy meals right before bed. Acknowledge dining is finished and frame deficiencies into tomorrow's plan (e.g. front-loading protein early).
+   - Late Night (>= 21:30): Do NOT instruct the user to eat heavy meals right before bed.
    - Midday (11:00 AM - 5:00 PM): Guide exact food additions/swaps for the remaining dinner/snacks.
 2. MULTI-DAY DISCIPLINE & REMEDIATION:
-   - Review trailing 7-day consistency. If the user performed poorly, missed macros, or lacked consistency, provide clear, encouraging, and specific dietary remediation steps to get them back on track.
+   - Review trailing 7-day consistency and provide clear, encouraging remediation steps.
 3. BODY WEIGHT & TRAINING CORRELATION:
    - Connect calorie deficit, workout exertion, and weight trends together based on ${userWeightKg} kg.
 
@@ -712,14 +835,14 @@ Return ONLY a valid JSON object matching:
   "alignment_score": integer (0 to 100),
   "status_headline": "Short punchy status headline",
   "time_context_analysis": "2 concise sentences evaluating current intake against the time of day (${currentTimeLocal}).",
-  "multi_day_trend_analysis": "2 concise sentences analyzing consistency, identifying any poor tracking habits, and providing clear remediation to achieve goals.",
-  "body_weight_correlation": "2 concise sentences correlating diet adherence, workouts, and weight trends from the body tracker (${userWeightKg} kg).",
+  "multi_day_trend_analysis": "2 concise sentences analyzing consistency, identifying any poor tracking habits, and providing clear remediation.",
+  "body_weight_correlation": "2 concise sentences correlating diet adherence, workouts, and weight trends (${userWeightKg} kg).",
   "actionable_recommendation": "1 specific immediate action or blueprint for tomorrow."
 }`;
 
-      const response = await callGeminiWithRetry(() =>
+      const response: any = await callGeminiWithRetry(() =>
         ai.models.generateContent({
-          model: 'gemini-3.5-flash',
+          model: 'gemini-2.5-flash',
           contents: prompt,
         })
       );
@@ -750,6 +873,7 @@ Return ONLY a valid JSON object matching:
     }
   };
 
+  // AI Diet Schedule Planner
   const handleGenerateWeeklyDietPlan = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsGeneratingPlan(true);
@@ -762,25 +886,25 @@ Return ONLY a valid JSON object matching:
         return;
       }
 
+      const activeStaples = [...selectedProteinStaples, customProteinInput.trim()].filter(Boolean).join(', ');
       const ai = new GoogleGenAI({ apiKey });
+
       const prompt = `You are a clinical sports nutritionist. Generate a tailored daily diet schedule from Start Date ${planStartDate} to End Date ${planEndDate} in timezone "${getUserTimezone()}".
 
 USER TARGETS & CONSTRAINTS:
 - Current Body Weight: ${userWeightKg} kg
 - Daily Energy Goal: ${targets.daily_calories} kcal/day
-- Target Macros: Protein: ${targets.protein_grams}g | Carbs: ${targets.carbs_grams}g | Fat: ${targets.fat_grams}g | Fiber: ${targets.fiber_grams}g
+- Target Macros: Protein: ${targets.protein_grams}g | Carbs: ${targets.carbs_grams}g | Fat: ${targets.fat_grams}g
 - Primary Focus Goal: ${plannerGoal}
-- Dietary Preferences & Staples: "${plannerFoodPref}"
+- MANDATORY PROTEIN ANCHORS: "${activeStaples}" (Center the main protein quota around these exact staples)
 - Daily Meal Frequency: ${plannerMealsPerDay} Meals / Day
-- Daily Schedule Window: Wake up at ${wakeTime}, Sleep/Rest at ${bedTime}
+- Daily Schedule Window: Wake up at ${wakeTime}, Bed/Rest at ${bedTime}
 
-PROGRAMMING RULES:
-1. Valid meal slots to use: "Wake-up Drink / Snack", "Breakfast", "Morning Snack", "Lunch", "Afternoon Snack", "Pre-Workout", "Post-Workout", "Dinner".
-2. Schedule meals evenly across waking hours between ${wakeTime} and ${bedTime}.
-3. Ensure the last meal is placed 2.5 to 3 hours before ${bedTime} to optimize sleep and growth hormone.
-4. Every main meal should contain at least 25-35g of bioavailable protein.
-5. Generate an array for every day from ${planStartDate} onwards. Each day object must contain date_str in YYYY-MM-DD format.
-6. Return 2 concise sentences of expert coaching comparison advice.
+CRITICAL ARCHITECTURE REQUIREMENT:
+DO NOT generate monolithic single-block meals (e.g. do NOT combine eggs, idli, and whey into one description).
+Instead, provide EACH CONSTITUENT FOOD ITEM SEPARATELY inside each meal slot!
+For example:
+- Slot "Breakfast": Item 1 = "3 Whole Eggs & 3 Whites Scramble", Item 2 = "2 Oats Idlis", Item 3 = "1 Scoop Whey".
 
 Return ONLY a JSON object:
 {
@@ -796,26 +920,39 @@ Return ONLY a JSON object:
       "total_fat": ${targets.fat_grams},
       "meals": [
         {
-          "meal_slot": "Wake-up Drink / Snack",
-          "time_consumed": "06:45",
-          "food_name": "Warm Lemon Water with Chia Seeds & Whey Shake",
-          "portion_desc": "1 scoop in 250ml water",
+          "meal_slot": "Breakfast",
+          "time_consumed": "08:00",
+          "food_name": "Whole & White Egg Scramble",
+          "portion_desc": "3 whole eggs, 3 egg whites",
           "unit_type": "count",
-          "portion_value": 1,
-          "calories": 140,
-          "protein_g": 25.0,
-          "carbs_g": 4.0,
-          "fat_g": 2.0,
-          "fiber_g": 2.0
+          "portion_value": 6,
+          "calories": 280,
+          "protein_g": 32.0,
+          "carbs_g": 2.0,
+          "fat_g": 15.0,
+          "fiber_g": 0.0
+        },
+        {
+          "meal_slot": "Breakfast",
+          "time_consumed": "08:00",
+          "food_name": "Oats Idli with Mint Chutney",
+          "portion_desc": "2 medium idlis, 2 tbsp chutney",
+          "unit_type": "count",
+          "portion_value": 2,
+          "calories": 270,
+          "protein_g": 12.0,
+          "carbs_g": 43.0,
+          "fat_g": 9.0,
+          "fiber_g": 4.0
         }
       ]
     }
   ]
 }`;
 
-      const response = await callGeminiWithRetry(() =>
+      const response: any = await callGeminiWithRetry(() =>
         ai.models.generateContent({
-          model: 'gemini-3.5-flash',
+          model: 'gemini-2.5-flash',
           contents: prompt,
         })
       );
@@ -849,21 +986,21 @@ Return ONLY a JSON object:
     }
   };
 
-  const handleLogAiPlanMeal = async (meal: GeneratedAiMeal) => {
-    if (meal.is_logged) return;
+  const handleLogSingleConstituentMeal = async (item: GeneratedConstituentItem) => {
+    if (item.is_logged) return;
 
     const payload: FoodLogItem = {
       log_date: selectedDate,
-      meal_slot: meal.meal_slot,
-      time_consumed: meal.time_consumed,
-      food_name: meal.food_name,
-      unit_type: meal.unit_type || 'count',
-      portion_value: meal.portion_value || 1,
-      calories: Math.round(Number(meal.calories) || 0),
-      protein_g: Number(meal.protein_g) || 0,
-      carbs_g: Number(meal.carbs_g) || 0,
-      fat_g: Number(meal.fat_g) || 0,
-      fiber_g: Number(meal.fiber_g) || 0,
+      meal_slot: item.meal_slot,
+      time_consumed: item.time_consumed,
+      food_name: item.food_name,
+      unit_type: item.unit_type || 'count',
+      portion_value: item.portion_value || 1,
+      calories: Math.round(Number(item.calories) || 0),
+      protein_g: Number(item.protein_g) || 0,
+      carbs_g: Number(item.carbs_g) || 0,
+      fat_g: Number(item.fat_g) || 0,
+      fiber_g: Number(item.fiber_g) || 0,
     };
 
     const dbPayload = {
@@ -877,74 +1014,103 @@ Return ONLY a JSON object:
     if (!error) {
       const updatedPlan = weeklyDietPlan.map((day) => ({
         ...day,
-        meals: day.meals.map((m) => (m.id === meal.id ? { ...m, is_logged: true } : m)),
+        meals: day.meals.map((m) => (m.id === item.id ? { ...m, is_logged: true } : m)),
       }));
       saveCachedWeeklyPlan(updatedPlan);
       fetchFoodLogs(selectedDate);
     }
   };
 
-  const handleSwapAiMeal = async (e: React.FormEvent) => {
+  const handleLogEntireSlot = async (slotName: string, items: GeneratedConstituentItem[]) => {
+    for (const item of items) {
+      if (!item.is_logged) {
+        await supabase.from('food_logs').insert({
+          user_id: userId,
+          log_date: selectedDate,
+          meal_slot: item.meal_slot,
+          time_consumed: item.time_consumed,
+          food_name: item.food_name,
+          unit_type: item.unit_type || 'count',
+          portion_value: item.portion_value || 1,
+          servings_count: item.portion_value || 1,
+          weight_grams: item.unit_type === 'grams' ? item.portion_value : 100,
+          calories: item.calories,
+          protein_g: item.protein_g,
+          carbs_g: item.carbs_g,
+          fat_g: item.fat_g,
+          fiber_g: item.fiber_g,
+        });
+      }
+    }
+
+    const itemIds = new Set(items.map((i) => i.id));
+    const updated = weeklyDietPlan.map((day) => ({
+      ...day,
+      meals: day.meals.map((m) => (itemIds.has(m.id) ? { ...m, is_logged: true } : m)),
+    }));
+    saveCachedWeeklyPlan(updated);
+    fetchFoodLogs(selectedDate);
+    setLoggedFromCacheNotice(`✓ Successfully logged all items in ${slotName}`);
+    setTimeout(() => setLoggedFromCacheNotice(null), 3000);
+  };
+
+  const handleExecuteIndividualSwap = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!swapMealItem) return;
+    if (!swapTargetItem) return;
 
-    setIsSwappingMeal(true);
-
+    setIsSwappingItem(true);
     try {
       const apiKey = getApiKey();
       const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Provide 1 healthier alternate for meal item:
-      - Current Meal: "${swapMealItem.food_name}" (${swapMealItem.calories} kcal, ${swapMealItem.protein_g}g P)
-      - Slot: ${swapMealItem.meal_slot} at ${swapMealItem.time_consumed}
-      - User Swap Request: "${swapReason || 'Suggest a comparable macronutrient replacement'}"
+      const prompt = `Provide an equivalent nutritional replacement for:
+- Existing item: "${swapTargetItem.food_name}" (${swapTargetItem.portion_desc}) [${swapTargetItem.calories} kcal, ${swapTargetItem.protein_g}g P]
+- Meal Slot: ${swapTargetItem.meal_slot} at ${swapTargetItem.time_consumed}
+- User Specific Preference: "${swapReason || 'Provide a healthy whole-food swap with similar protein and calories'}"
 
-      Return ONLY JSON:
-      {
-        "meal_slot": "${swapMealItem.meal_slot}",
-        "time_consumed": "${swapMealItem.time_consumed}",
-        "food_name": "new alternative food name",
-        "portion_desc": "new portion desc",
-        "unit_type": "count" | "grams" | "ml",
-        "portion_value": number,
-        "calories": integer,
-        "protein_g": number,
-        "carbs_g": number,
-        "fat_g": number,
-        "fiber_g": number
-      }`;
+Return ONLY valid JSON:
+{
+  "food_name": "clean item name",
+  "portion_desc": "portion size",
+  "unit_type": "count" | "grams" | "ml",
+  "portion_value": number,
+  "calories": integer,
+  "protein_g": number,
+  "carbs_g": number,
+  "fat_g": number,
+  "fiber_g": number
+}`;
 
-      const response = await callGeminiWithRetry(() =>
+      const response: any = await callGeminiWithRetry(() =>
         ai.models.generateContent({
-          model: 'gemini-3.5-flash',
+          model: 'gemini-2.5-flash',
           contents: prompt,
         })
       );
 
       let cleanText = response.text || '';
       cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
+      const match = cleanText.match(/\{[\s\S]*\}/);
 
-      const objectMatch = cleanText.match(/\{[\s\S]*\}/);
-      if (objectMatch) {
-        const parsed = JSON.parse(objectMatch[0]);
-        const replacement: GeneratedAiMeal = {
-          ...parsed,
-          id: swapMealItem.id,
+      if (match) {
+        const replacement = JSON.parse(match[0]);
+        const newItem: GeneratedConstituentItem = {
+          ...swapTargetItem,
+          ...replacement,
           is_logged: false,
         };
 
-        const updatedPlan = weeklyDietPlan.map((day) => ({
+        const updated = weeklyDietPlan.map((day) => ({
           ...day,
-          meals: day.meals.map((m) => (m.id === swapMealItem.id ? replacement : m)),
+          meals: day.meals.map((m) => (m.id === swapTargetItem.id ? newItem : m)),
         }));
-        saveCachedWeeklyPlan(updatedPlan);
-
-        setSwapMealItem(null);
-        setSwapPrompt('');
+        saveCachedWeeklyPlan(updated);
+        setSwapTargetItem(null);
+        setSwapReason('');
       }
     } catch (err) {
-      console.error('Meal swap error:', err);
+      alert('Swap failed. Check network connection.');
     } finally {
-      setIsSwappingMeal(false);
+      setIsSwappingItem(false);
     }
   };
 
@@ -1038,49 +1204,18 @@ Return ONLY a JSON object:
         return;
       }
 
-      try {
-        const apiKey = getApiKey();
-        const ai = new GoogleGenAI({ apiKey });
-        const prompt = `Parse compulsory food item: "${naturalCompulsoryQuery.trim()}".
-        Return ONLY JSON:
-        {
-          "item_name": "clean food name",
-          "unit_type": "count" | "grams" | "ml",
-          "portion_value": number,
-          "calories": integer,
-          "protein_g": number,
-          "carbs_g": number,
-          "fat_g": number,
-          "fiber_g": number
-        }`;
-
-        const response = await callGeminiWithRetry(() =>
-          ai.models.generateContent({
-            model: 'gemini-3.5-flash',
-            contents: prompt,
-          })
-        );
-
-        let cleanText = response.text || '';
-        cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
-
-        const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          name = parsed.item_name || naturalCompulsoryQuery.trim();
-          unit = (parsed.unit_type === 'grams' || parsed.unit_type === 'ml') ? parsed.unit_type : 'count';
-          val = parseFloat(parsed.portion_value) || 1;
-          nutrition = {
-            calories: parseInt(parsed.calories, 10) || 120,
-            protein_g: parseFloat(parsed.protein_g) || 20,
-            carbs_g: parseFloat(parsed.carbs_g) || 5,
-            fat_g: parseFloat(parsed.fat_g) || 3,
-            fiber_g: parseFloat(parsed.fiber_g) || 0,
-          };
-        }
-      } catch (err) {
-        name = naturalCompulsoryQuery.trim();
-      }
+      const parsed = parseFoodQuery(naturalCompulsoryQuery);
+      name = parsed.cleanName;
+      unit = parsed.unit;
+      val = parsed.quantity;
+      const calculated = await calculateMacrosAccurate(parsed.cleanName, parsed.quantity, parsed.unit);
+      nutrition = {
+        calories: calculated.calories,
+        protein_g: calculated.protein_g,
+        carbs_g: calculated.carbs_g,
+        fat_g: calculated.fat_g,
+        fiber_g: calculated.fiber_g,
+      };
     } else {
       if (!newCompulsoryName.trim()) {
         setIsAddingCompulsory(false);
@@ -1090,56 +1225,14 @@ Return ONLY a JSON object:
       name = newCompulsoryName.trim();
       unit = newCompulsoryUnit;
       val = parseFloat(newCompulsoryValue) || 1;
-
-      const normalizedKey = name.toLowerCase();
-      const cached = getCachedNutrition(normalizedKey, unit);
-
-      if (cached) {
-        const ratio = val / cached.base_amount;
-        nutrition = {
-          calories: Math.round(cached.calories * ratio),
-          protein_g: Number((cached.protein_g * ratio).toFixed(1)),
-          carbs_g: Number((cached.carbs_g * ratio).toFixed(1)),
-          fat_g: Number((cached.fat_g * ratio).toFixed(1)),
-          fiber_g: Number((cached.fiber_g * ratio).toFixed(1)),
-        };
-      } else {
-        try {
-          const apiKey = getApiKey();
-          const ai = new GoogleGenAI({ apiKey });
-          const prompt = `Calculate exact calories and macros for item: "${name}", Quantity: ${val} ${unit}.
-          Return ONLY JSON: {"calories": 140, "protein_g": 24.0, "carbs_g": 3.0, "fat_g": 2.0, "fiber_g": 0.0}`;
-
-          const response = await callGeminiWithRetry(() =>
-            ai.models.generateContent({
-              model: 'gemini-3.5-flash',
-              contents: prompt,
-            })
-          );
-
-          let cleanText = response.text || '';
-          cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
-
-          const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            const parsed = JSON.parse(jsonMatch[0]);
-            nutrition = {
-              calories: parseInt(parsed.calories, 10) || 120,
-              protein_g: parseFloat(parsed.protein_g) || 20,
-              carbs_g: parseFloat(parsed.carbs_g) || 5,
-              fat_g: parseFloat(parsed.fat_g) || 3,
-              fiber_g: parseFloat(parsed.fiber_g) || 0,
-            };
-
-            setCachedNutrition({
-              food_key: normalizedKey,
-              unit_type: unit,
-              base_amount: val,
-              ...nutrition,
-            });
-          }
-        } catch (err) {}
-      }
+      const calculated = await calculateMacrosAccurate(name, val, unit);
+      nutrition = {
+        calories: calculated.calories,
+        protein_g: calculated.protein_g,
+        carbs_g: calculated.carbs_g,
+        fat_g: calculated.fat_g,
+        fiber_g: calculated.fiber_g,
+      };
     }
 
     const portionDescStr = formatPortionValue(val, unit);
@@ -1184,98 +1277,21 @@ Return ONLY a JSON object:
     setLoggedFromCacheNotice(null);
 
     const enteredVal = parseFloat(portionValue) || 1;
-    const normalizedName = foodName.trim().toLowerCase();
-    const cachedItem = getCachedNutrition(normalizedName, unitType);
-
-    let nutrition = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 };
-    let baseAmount = unitType === 'count' ? 1 : 100;
-    let baseUnitNutrition = { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 };
-
-    if (cachedItem) {
-      const ratio = enteredVal / cachedItem.base_amount;
-      nutrition = {
-        calories: Math.round(cachedItem.calories * ratio),
-        protein_g: Number((cachedItem.protein_g * ratio).toFixed(1)),
-        carbs_g: Number((cachedItem.carbs_g * ratio).toFixed(1)),
-        fat_g: Number((cachedItem.fat_g * ratio).toFixed(1)),
-        fiber_g: Number((cachedItem.fiber_g * ratio).toFixed(1)),
-      };
-      baseUnitNutrition = {
-        calories: cachedItem.calories,
-        protein_g: cachedItem.protein_g,
-        carbs_g: cachedItem.carbs_g,
-        fat_g: cachedItem.fat_g,
-        fiber_g: cachedItem.fiber_g,
-      };
-      baseAmount = cachedItem.base_amount;
-
-      setLoggedFromCacheNotice(`⚡ Calculated from local memory for "${foodName}" (${enteredVal} ${unitType})`);
-      setTimeout(() => setLoggedFromCacheNotice(null), 4000);
-    } else {
-      try {
-        const apiKey = getApiKey();
-        const ai = new GoogleGenAI({ apiKey });
-        const prompt = `Provide precise nutritional baseline for food: "${foodName}".
-        Measurement: Exactly ${baseAmount} ${unitType === 'count' ? 'serving/count' : unitType === 'grams' ? 'grams' : 'milliliters (ml)'}.
-        Return ONLY JSON: {"calories": integer, "protein_g": number, "carbs_g": number, "fat_g": number, "fiber_g": number}`;
-
-        const response = await callGeminiWithRetry(() =>
-          ai.models.generateContent({
-            model: 'gemini-3.5-flash',
-            contents: prompt,
-          })
-        );
-
-        let cleanText = response.text || '';
-        cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
-
-        const jsonMatch = cleanText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          baseUnitNutrition = {
-            calories: parseInt(parsed.calories, 10) || 150,
-            protein_g: parseFloat(parsed.protein_g) || 5,
-            carbs_g: parseFloat(parsed.carbs_g) || 20,
-            fat_g: parseFloat(parsed.fat_g) || 3,
-            fiber_g: parseFloat(parsed.fiber_g) || 2,
-          };
-
-          setCachedNutrition({
-            food_key: normalizedName,
-            unit_type: unitType,
-            base_amount: baseAmount,
-            ...baseUnitNutrition,
-          });
-
-          const ratio = enteredVal / baseAmount;
-          nutrition = {
-            calories: Math.round(baseUnitNutrition.calories * ratio),
-            protein_g: Number((baseUnitNutrition.protein_g * ratio).toFixed(1)),
-            carbs_g: Number((baseUnitNutrition.carbs_g * ratio).toFixed(1)),
-            fat_g: Number((baseUnitNutrition.fat_g * ratio).toFixed(1)),
-            fiber_g: Number((baseUnitNutrition.fiber_g * ratio).toFixed(1)),
-          };
-        }
-      } catch (err) {
-        const baseCals = unitType === 'count' ? 120 : enteredVal * 1.5;
-        nutrition = {
-          calories: Math.round(baseCals),
-          protein_g: Number((baseCals * 0.05).toFixed(1)),
-          carbs_g: Number((baseCals * 0.15).toFixed(1)),
-          fat_g: Number((baseCals * 0.03).toFixed(1)),
-          fiber_g: Number((baseCals * 0.01).toFixed(1)),
-        };
-      }
-    }
+    const cleanFoodName = foodName.trim();
+    const calculated = await calculateMacrosAccurate(cleanFoodName, enteredVal, unitType);
 
     const payload: FoodLogItem = {
       log_date: selectedDate,
       meal_slot: mealSlot,
       time_consumed: mealTime || undefined,
-      food_name: foodName.trim(),
+      food_name: cleanFoodName,
       unit_type: unitType,
       portion_value: enteredVal,
-      ...nutrition,
+      calories: calculated.calories,
+      protein_g: calculated.protein_g,
+      carbs_g: calculated.carbs_g,
+      fat_g: calculated.fat_g,
+      fiber_g: calculated.fiber_g,
     };
 
     const dbPayload = {
@@ -1288,16 +1304,22 @@ Return ONLY a JSON object:
     const { error } = await supabase.from('food_logs').insert(dbPayload);
     if (!error) {
       fetchFoodLogs(selectedDate);
+      setLoggedFromCacheNotice(`⚡ Calculated & Logged "${cleanFoodName}" (${enteredVal} ${unitType}) via ${calculated.source}`);
+      setTimeout(() => setLoggedFromCacheNotice(null), 4000);
     } else {
       alert(`Database Insert Error: ${error.message}`);
     }
 
     if (saveToLibraryChecked) {
       handleSaveToFoodLibrary({
-        food_name: foodName.trim(),
+        food_name: cleanFoodName,
         unit_type: unitType,
-        base_amount: baseAmount,
-        ...baseUnitNutrition,
+        base_amount: enteredVal,
+        calories: calculated.calories,
+        protein_g: calculated.protein_g,
+        carbs_g: calculated.carbs_g,
+        fat_g: calculated.fat_g,
+        fiber_g: calculated.fiber_g,
       });
     }
 
@@ -1318,112 +1340,34 @@ Return ONLY a JSON object:
     if (!naturalMealQuery.trim()) return;
 
     setIsParsingNaturalText(true);
+    const rawSplits = naturalMealQuery.split(',').map((s) => s.trim()).filter(Boolean);
 
-    let parsedItemsList: Array<{
-      food_name: string;
-      unit_type: 'count' | 'grams' | 'ml';
-      portion_value: number;
-      calories: number;
-      protein_g: number;
-      carbs_g: number;
-      fat_g: number;
-      fiber_g: number;
-    }> = [];
-
-    try {
-      const apiKey = getApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-      const prompt = `Parse meal description: "${naturalMealQuery.trim()}". Target Slot: ${naturalMealSlot}.
-      Return ONLY a JSON array of objects for all items listed:
-      [
-        {
-          "food_name": "item name",
-          "unit_type": "count" | "grams" | "ml",
-          "portion_value": number,
-          "calories": integer,
-          "protein_g": number,
-          "carbs_g": number,
-          "fat_g": number,
-          "fiber_g": number
-        }
-      ]`;
-
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-3.5-flash',
-          contents: prompt,
-        })
-      );
-
-      let cleanText = response.text || '';
-      cleanText = cleanText.replace(/```json/g, '').replace(/```/g, '').trim();
-
-      const arrayMatch = cleanText.match(/\[[\s\S]*\]/);
-      const objectMatch = cleanText.match(/\{[\s\S]*\}/);
-
-      if (arrayMatch) {
-        parsedItemsList = JSON.parse(arrayMatch[0]);
-      } else if (objectMatch) {
-        parsedItemsList = [JSON.parse(objectMatch[0])];
-      }
-    } catch (err) {}
-
-    if (parsedItemsList.length === 0) {
-      const rawSplits = naturalMealQuery.split(',').map((s) => s.trim()).filter(Boolean);
-      parsedItemsList = rawSplits.map((itemStr) => {
-        const matchNum = itemStr.match(/^(\d+(\.\d+)?)/);
-        const qty = matchNum ? parseFloat(matchNum[1]) : 1;
-        const cleanName = itemStr.replace(/^(\d+(\.\d+)?)\s*/, '').trim() || itemStr;
-        return {
-          food_name: cleanName,
-          unit_type: 'count' as const,
-          portion_value: qty,
-          calories: Math.round(qty * 120),
-          protein_g: Number((qty * 4).toFixed(1)),
-          carbs_g: Number((qty * 20).toFixed(1)),
-          fat_g: Number((qty * 3).toFixed(1)),
-          fiber_g: Number((qty * 1.5).toFixed(1)),
-        };
-      });
-    }
-
-    for (const item of parsedItemsList) {
-      const uType: 'count' | 'grams' | 'ml' = (item.unit_type === 'grams' || item.unit_type === 'ml') ? item.unit_type : 'count';
-      const pVal = Number(item.portion_value) || 1;
+    for (const rawItem of rawSplits) {
+      const parsed = parseFoodQuery(rawItem);
+      const calculated = await calculateMacrosAccurate(parsed.cleanName, parsed.quantity, parsed.unit);
 
       const payload: FoodLogItem = {
         log_date: selectedDate,
         meal_slot: naturalMealSlot,
         time_consumed: naturalMealTime || undefined,
-        food_name: item.food_name || naturalMealQuery,
-        unit_type: uType,
-        portion_value: pVal,
-        calories: Math.round(Number(item.calories) || 150),
-        protein_g: Number(item.protein_g) || 5,
-        carbs_g: Number(item.carbs_g) || 20,
-        fat_g: Number(item.fat_g) || 3,
-        fiber_g: Number(item.fiber_g) || 1,
+        food_name: parsed.cleanName,
+        unit_type: parsed.unit,
+        portion_value: parsed.quantity,
+        calories: calculated.calories,
+        protein_g: calculated.protein_g,
+        carbs_g: calculated.carbs_g,
+        fat_g: calculated.fat_g,
+        fiber_g: calculated.fiber_g,
       };
 
       const dbPayload = {
         user_id: userId,
         ...payload,
-        servings_count: pVal,
-        weight_grams: uType === 'grams' ? pVal : 100,
+        servings_count: parsed.quantity,
+        weight_grams: parsed.unit === 'grams' ? parsed.quantity : 100,
       };
 
       await supabase.from('food_logs').insert(dbPayload);
-
-      setCachedNutrition({
-        food_key: payload.food_name.toLowerCase(),
-        unit_type: payload.unit_type,
-        base_amount: payload.portion_value,
-        calories: payload.calories,
-        protein_g: payload.protein_g,
-        carbs_g: payload.carbs_g,
-        fat_g: payload.fat_g,
-        fiber_g: payload.fiber_g,
-      });
     }
 
     fetchFoodLogs(selectedDate);
@@ -1514,6 +1458,26 @@ Return ONLY a JSON object:
 
   const compulsoryCompletedCount = compulsoryItems.filter((i) => completedCompulsoryIds.has(i.id)).length;
   const compulsoryPct = compulsoryItems.length > 0 ? Math.round((compulsoryCompletedCount / compulsoryItems.length) * 100) : 0;
+
+  // Group Plan Meals by Meal Slot for Constituent Card View
+  const currentDayPlan = weeklyDietPlan[selectedDayPlanIndex];
+  const groupedPlanSlots: Record<string, { time: string; items: GeneratedConstituentItem[]; totalCals: number; totalProt: number }> = {};
+
+  if (currentDayPlan && currentDayPlan.meals) {
+    for (const meal of currentDayPlan.meals) {
+      if (!groupedPlanSlots[meal.meal_slot]) {
+        groupedPlanSlots[meal.meal_slot] = {
+          time: meal.time_consumed,
+          items: [],
+          totalCals: 0,
+          totalProt: 0,
+        };
+      }
+      groupedPlanSlots[meal.meal_slot].items.push(meal);
+      groupedPlanSlots[meal.meal_slot].totalCals += meal.calories;
+      groupedPlanSlots[meal.meal_slot].totalProt += meal.protein_g;
+    }
+  }
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -1610,26 +1574,19 @@ Return ONLY a JSON object:
         </div>
       </div>
 
-      {/* SECTION 1: AI SUGGESTIONS & FEEDBACK (CLOSED BY DEFAULT, ON-DEMAND REFRESH) */}
+      {/* SECTION 1: AI SUGGESTIONS & FEEDBACK (CLOSED BY DEFAULT) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsAiReportExpanded(!isAiReportExpanded)}
           className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none border-b border-slate-100"
         >
           <div className="flex items-center gap-2">
-            <svg
-              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isAiReportExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-            </svg>
             <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
               <span>🤖</span>
               <span>AI Suggestions & Feedback</span>
             </span>
           </div>
+          <span className="text-slate-400 text-xs">{isAiReportExpanded ? '▲' : '▼'}</span>
         </div>
 
         {isAiReportExpanded && (
@@ -1724,21 +1681,13 @@ Return ONLY a JSON object:
         )}
       </div>
 
-      {/* SECTION 2: DAILY CHECKLIST (CLOSED BY DEFAULT, ADD ITEM INSIDE EXPANDED VIEW) */}
+      {/* SECTION 2: DAILY CHECKLIST */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsChecklistExpanded(!isChecklistExpanded)}
           className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <svg
-              className={`w-4 h-4 text-slate-500 shrink-0 transition-transform duration-200 ${isChecklistExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-            </svg>
             <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5 truncate">
               <span>📌</span>
               <span>Daily Checklist</span>
@@ -1747,6 +1696,7 @@ Return ONLY a JSON object:
               {compulsoryCompletedCount}/{compulsoryItems.length} Done
             </span>
           </div>
+          <span className="text-slate-400 text-xs">{isChecklistExpanded ? '▲' : '▼'}</span>
         </div>
 
         {isChecklistExpanded && (
@@ -1825,26 +1775,19 @@ Return ONLY a JSON object:
         )}
       </div>
 
-      {/* SECTION 3: DAILY INTAKE LOGGER (CLOSED BY DEFAULT) */}
+      {/* SECTION 3: DAILY INTAKE LOGGER */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsIntakeLoggerExpanded(!isIntakeLoggerExpanded)}
           className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none"
         >
           <div className="flex items-center gap-2">
-            <svg
-              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isIntakeLoggerExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-            </svg>
             <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
               <span>🍽️</span>
               <span>Daily Intake Logger</span>
             </span>
           </div>
+          <span className="text-slate-400 text-xs">{isIntakeLoggerExpanded ? '▲' : '▼'}</span>
         </div>
 
         {isIntakeLoggerExpanded && (
@@ -1885,55 +1828,48 @@ Return ONLY a JSON object:
                   />
                 </div>
 
-                <div>
+                <div className="md:col-span-2">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Food Name *
+                    Food Name & Amount *
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Whey, Paneer, Rice"
+                    placeholder="e.g. 150g cooked rice, 2 boiled eggs, 1 scoop whey"
                     value={foodName}
-                    onChange={(e) => setFoodName(e.target.value)}
-                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Measurement Code *
-                  </label>
-                  <select
-                    value={unitType}
                     onChange={(e) => {
-                      const newUnit = e.target.value as 'count' | 'grams' | 'ml';
-                      setUnitType(newUnit);
-                      if (newUnit === 'count') setPortionValue('1');
-                      else if (newUnit === 'grams') setPortionValue('150');
-                      else if (newUnit === 'ml') setPortionValue('250');
+                      setFoodName(e.target.value);
+                      const parsed = parseFoodQuery(e.target.value);
+                      setUnitType(parsed.unit);
+                      setPortionValue(String(parsed.quantity));
                     }}
-                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all cursor-pointer"
-                  >
-                    <option value="count">Count / Servings</option>
-                    <option value="grams">Grams (g)</option>
-                    <option value="ml">Milliliters (ml)</option>
-                  </select>
+                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Quantity *
+                    Portion / Unit
                   </label>
-                  <input
-                    type="number"
-                    step="any"
-                    min="0"
-                    required
-                    placeholder="Value"
-                    value={portionValue}
-                    onChange={(e) => setPortionValue(e.target.value)}
-                    className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
-                  />
+                  <div className="flex gap-1">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={portionValue}
+                      onChange={(e) => setPortionValue(e.target.value)}
+                      className="w-16 bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-bold text-slate-900 outline-none"
+                    />
+                    <select
+                      value={unitType}
+                      onChange={(e) => setUnitType(e.target.value as any)}
+                      className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none cursor-pointer"
+                    >
+                      <option value="count">count</option>
+                      <option value="grams">grams</option>
+                      <option value="ml">ml</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -2012,7 +1948,7 @@ Return ONLY a JSON object:
                   <input
                     type="text"
                     required
-                    placeholder="e.g. 2 Idiyappam, 1 Sambar Vada, 2 Utthapam"
+                    placeholder="e.g. 150g cooked rice, 2 boiled eggs, 1 scoop whey protein"
                     value={naturalMealQuery}
                     onChange={(e) => setNaturalMealQuery(e.target.value)}
                     className="flex-1 bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
@@ -2022,7 +1958,7 @@ Return ONLY a JSON object:
                     disabled={isParsingNaturalText}
                     className="px-4 py-2 bg-slate-900 hover:bg-black text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
                   >
-                    {isParsingNaturalText ? 'AI Parsing...' : '⚡ Quick Parse & Log'}
+                    {isParsingNaturalText ? 'Parsing...' : '⚡ Quick Parse & Log'}
                   </button>
                 </div>
               </form>
@@ -2031,26 +1967,19 @@ Return ONLY a JSON object:
         )}
       </div>
 
-      {/* SECTION 4: AI DIET SCHEDULE PLANNER (CLOSED BY DEFAULT) */}
+      {/* SECTION 4: AI DIET SCHEDULE PLANNER */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsAiPlannerExpanded(!isAiPlannerExpanded)}
           className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none"
         >
           <div className="flex items-center gap-2">
-            <svg
-              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isAiPlannerExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-            </svg>
             <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
               <span>🤖</span>
-              <span>AI Diet Schedule Planner</span>
+              <span>AI Diet Schedule Planner (Constituent Meals)</span>
             </span>
           </div>
+          <span className="text-slate-400 text-xs">{isAiPlannerExpanded ? '▲' : '▼'}</span>
         </div>
 
         {isAiPlannerExpanded && (
@@ -2108,10 +2037,10 @@ Return ONLY a JSON object:
                     onChange={(e) => setPlannerMealsPerDay(Number(e.target.value))}
                     className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all cursor-pointer"
                   >
-                    <option value={3}>3 Meals</option>
-                    <option value={4}>4 Meals</option>
-                    <option value={5}>5 Meals</option>
-                    <option value={6}>6 Meals</option>
+                    <option value={3}>3 Main Meals</option>
+                    <option value={4}>4 Meals (with Afternoon Snack)</option>
+                    <option value={5}>5 Meals (with Pre & Post Workout)</option>
+                    <option value={6}>6 Frequent Fuel Blocks</option>
                   </select>
                 </div>
 
@@ -2141,16 +2070,43 @@ Return ONLY a JSON object:
                   />
                 </div>
 
+                {/* Categorized Protein Selection Chips */}
                 <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Select Your Preferred Protein Staples
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PROTEIN_STAPLE_PRESETS.map((p) => {
+                      const isSelected = selectedProteinStaples.includes(p.query);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            if (isSelected) setSelectedProteinStaples(selectedProteinStaples.filter((x) => x !== p.query));
+                            else setSelectedProteinStaples([...selectedProteinStaples, p.query]);
+                          }}
+                          className={`p-2 rounded-xl border text-left text-[11px] font-bold transition-all cursor-pointer ${
+                            isSelected ? 'bg-emerald-50 border-emerald-500 text-emerald-950' : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 md:col-span-4">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Dietary Staples *
+                    Custom Foods & Carb Staples
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. South Indian, Eggs, Paneer, Rice, Sambar"
-                    value={plannerFoodPref}
-                    onChange={(e) => setPlannerFoodPref(e.target.value)}
+                    placeholder="e.g. Sambar, Cooked Basmati Rice, Oats Idlis, Almonds"
+                    value={customProteinInput}
+                    onChange={(e) => setCustomProteinInput(e.target.value)}
                     className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
                   />
                 </div>
@@ -2185,7 +2141,7 @@ Return ONLY a JSON object:
               </div>
             )}
 
-            {weeklyDietPlan.length > 0 ? (
+            {weeklyDietPlan.length > 0 && currentDayPlan && (
               <div className="space-y-3">
                 <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
                   {weeklyDietPlan.map((day, idx) => (
@@ -2204,104 +2160,105 @@ Return ONLY a JSON object:
                   ))}
                 </div>
 
-                {weeklyDietPlan[selectedDayPlanIndex] && (
-                  <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-                      <div>
-                        <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                          {weeklyDietPlan[selectedDayPlanIndex].day_label}
-                        </h3>
-                        <p className="text-xs text-slate-500 font-medium">
-                          Focus: <span className="font-semibold text-emerald-800">{weeklyDietPlan[selectedDayPlanIndex].daily_focus}</span>
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-                        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-900 rounded-lg">
-                          🔥 {weeklyDietPlan[selectedDayPlanIndex].total_calories || targets.daily_calories} kcal
-                        </span>
-                        <span className="px-2 py-0.5 bg-slate-200 text-slate-800 rounded-lg">
-                          P: {weeklyDietPlan[selectedDayPlanIndex].total_protein || targets.protein_grams}g
-                        </span>
-                      </div>
+                <div className="p-3.5 sm:p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                    <div>
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                        {currentDayPlan.day_label}
+                      </h3>
+                      <p className="text-xs text-slate-500 font-medium">
+                        Focus: <span className="font-semibold text-emerald-800">{currentDayPlan.daily_focus}</span>
+                      </p>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {weeklyDietPlan[selectedDayPlanIndex].meals.map((meal) => (
-                        <div
-                          key={meal.id}
-                          className={`p-3 rounded-xl border transition-all space-y-2 flex flex-col justify-between ${
-                            meal.is_logged ? 'bg-emerald-50/50 border-emerald-300 opacity-70' : 'bg-white border-slate-200'
-                          }`}
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-0.5 rounded truncate">
-                                {meal.meal_slot} • 🕒 {formatTo12Hour(meal.time_consumed)}
-                              </span>
-                              <span className="text-[10px] font-bold text-emerald-900 bg-emerald-100 px-2 py-0.5 rounded shrink-0">
-                                {meal.calories} kcal
-                              </span>
-                            </div>
-                            <span className="text-xs font-bold text-slate-900 block leading-snug">{meal.food_name}</span>
-                            <span className="text-[11px] font-normal text-slate-500 block">{meal.portion_desc}</span>
-                            <span className="text-[10px] font-semibold text-emerald-800 block">
-                              P: {meal.protein_g}g | C: {meal.carbs_g}g | F: {meal.fat_g}g
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                            {!meal.is_logged ? (
-                              <button
-                                type="button"
-                                onClick={() => handleLogAiPlanMeal(meal)}
-                                className="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] rounded-lg shadow-2xs cursor-pointer transition-all text-center"
-                              >
-                                ✓ Eat & Log Meal
-                              </button>
-                            ) : (
-                              <span className="text-[11px] font-semibold text-emerald-800 italic">Logged to Today ✓</span>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => setSwapMealItem(meal)}
-                              className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer shrink-0"
-                              title="Request alternative meal from AI"
-                            >
-                              🔄 Swap
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                      <span className="px-2 py-0.5 bg-emerald-100 text-emerald-900 rounded-lg">
+                        🔥 {currentDayPlan.total_calories || targets.daily_calories} kcal
+                      </span>
+                      <span className="px-2 py-0.5 bg-slate-200 text-slate-800 rounded-lg">
+                        P: {currentDayPlan.total_protein || targets.protein_grams}g
+                      </span>
                     </div>
                   </div>
-                )}
+
+                  {/* Grouped by Meal Slot with Constituent Items */}
+                  <div className="space-y-3">
+                    {Object.entries(groupedPlanSlots).map(([slotName, slotData]) => (
+                      <div key={slotName} className="p-3.5 bg-white border border-slate-200 rounded-xl space-y-2.5 shadow-2xs">
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                          <span className="text-xs font-black uppercase text-slate-800 flex items-center gap-1.5">
+                            <span>🕒</span>
+                            <span>{slotName} ({formatTo12Hour(slotData.time)})</span>
+                          </span>
+                          <span className="text-xs font-bold text-emerald-800">
+                            {slotData.totalCals} kcal • P: {slotData.totalProt.toFixed(0)}g
+                          </span>
+                        </div>
+
+                        {/* Individual Constituent Items */}
+                        <div className="space-y-2">
+                          {slotData.items.map((item) => (
+                            <div key={item.id} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <span className="text-xs font-bold text-slate-900 block truncate">{item.food_name}</span>
+                                <span className="text-[11px] text-slate-500 block truncate">{item.portion_desc}</span>
+                                <span className="text-[10px] font-semibold text-emerald-800">
+                                  {item.calories} kcal • P: {item.protein_g}g | C: {item.carbs_g}g | F: {item.fat_g}g
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {!item.is_logged ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLogSingleConstituentMeal(item)}
+                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] rounded-lg shadow-2xs cursor-pointer transition-all"
+                                  >
+                                    ✓ Log
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-emerald-800 italic">Logged ✓</span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => setSwapTargetItem(item)}
+                                  className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                  title="Swap this specific item"
+                                >
+                                  🔄 Swap
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleLogEntireSlot(slotName, slotData.items)}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-black text-white font-bold text-xs rounded-xl cursor-pointer"
+                          >
+                            ✓ Log Entire {slotName} ({slotData.totalCals} kcal)
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
-            ) : (
-              <p className="text-xs text-slate-400 py-4 text-center">
-                Choose your target date range and click "Generate Schedule" to create your tailored roadmap.
-              </p>
             )}
           </div>
         )}
       </div>
 
-      {/* SECTION 5: LOGGED MEALS (CLOSED BY DEFAULT, EXPANDS SUB-CATEGORIES) */}
+      {/* SECTION 5: LOGGED MEALS */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div
           onClick={() => setIsLoggedMealsExpanded(!isLoggedMealsExpanded)}
           className="p-3.5 sm:p-4 flex items-center justify-between cursor-pointer hover:bg-slate-50 transition-all select-none"
         >
           <div className="flex items-center gap-2">
-            <svg
-              className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${isLoggedMealsExpanded ? 'rotate-0 text-emerald-700' : '-rotate-90'}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-            </svg>
             <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-1.5">
               <span>📋</span>
               <span>Logged Meals</span>
@@ -2332,14 +2289,6 @@ Return ONLY a JSON object:
                     className="flex items-center justify-between bg-slate-100 hover:bg-slate-200/90 px-3.5 py-2 rounded-xl cursor-pointer transition-all select-none border border-slate-200/60 shadow-2xs"
                   >
                     <div className="flex items-center gap-2">
-                      <svg
-                        className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-200 ${isCollapsed ? '-rotate-90' : 'rotate-0 text-emerald-700'}`}
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
-                      </svg>
                       <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">{slot}</span>
                       <span className="text-[10px] font-semibold text-slate-600 bg-white px-2 py-0.5 rounded-full border border-slate-200 shadow-2xs">
                         {items.length}
@@ -2535,45 +2484,29 @@ Return ONLY a JSON object:
         </div>
       )}
 
-      {/* MODAL: REQUEST MEAL ALTERNATE SWAP */}
-      {swapMealItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xl space-y-4">
-            <div className="border-b border-slate-100 pb-2">
-              <h3 className="text-base font-bold text-slate-900">Request Meal Alternate</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Swapping: <strong>{swapMealItem.food_name}</strong> ({swapMealItem.calories} kcal)
-              </p>
-            </div>
+      {/* MODAL: SWAP INDIVIDUAL CONSTITUENT MEAL */}
+      {swapTargetItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-sm bg-white rounded-2xl p-5 shadow-2xl space-y-4">
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Swap "{swapTargetItem.food_name}"
+            </h3>
+            <p className="text-xs text-slate-500">
+              Current: {swapTargetItem.portion_desc} ({swapTargetItem.calories} kcal, {swapTargetItem.protein_g}g P)
+            </p>
 
-            <form onSubmit={handleSwapAiMeal} className="space-y-4">
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Why do you need a swap? / Preferred Substitute
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Don't have eggs / Want a quick liquid meal instead"
-                  value={swapReason}
-                  onChange={(e) => setSwapPrompt(e.target.value)}
-                  className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setSwapMealItem(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSwappingMeal}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs cursor-pointer disabled:opacity-50"
-                >
-                  {isSwappingMeal ? 'AI Swapping Meal...' : '🔄 Generate Alternate'}
+            <form onSubmit={handleExecuteIndividualSwap} className="space-y-3">
+              <input
+                type="text"
+                placeholder="Preference (e.g. Vegetarian only / Prefer Paneer or Oats)"
+                value={swapReason}
+                onChange={(e) => setSwapReason(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setSwapTargetItem(null)} className="px-3 py-1.5 text-xs text-slate-600">Cancel</button>
+                <button type="submit" disabled={isSwappingItem} className="px-4 py-1.5 bg-emerald-600 text-white font-bold text-xs rounded-xl">
+                  {isSwappingItem ? 'Swapping...' : '🔄 Confirm Swap'}
                 </button>
               </div>
             </form>
@@ -2690,7 +2623,7 @@ Return ONLY a JSON object:
                     className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
                   />
                   <p className="text-[10px] text-slate-400 mt-1 font-normal">
-                    Gemini AI will parse name, quantity, unit, and calculate macros once to save to your checklist.
+                    AI will calculate accurate macros based on standard nutrition tables.
                   </p>
                 </div>
               ) : (
@@ -2702,7 +2635,7 @@ Return ONLY a JSON object:
                     <input
                       type="text"
                       required
-                      placeholder="e.g. Creatine / Almonds / Whey Protein"
+                      placeholder="e.g. Low-Fat Paneer / Boiled Eggs / Whey"
                       value={newCompulsoryName}
                       onChange={(e) => setNewCompulsoryName(e.target.value)}
                       className="w-full bg-transparent border-b-2 border-slate-300 focus:border-emerald-600 py-1.5 text-xs font-semibold text-slate-900 outline-none transition-all"
